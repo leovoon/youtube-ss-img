@@ -6,11 +6,18 @@ are defined in `.github/workflows/ci.yml`.
 ## Repository facts
 
 - **Language**: Plain JavaScript (ES modules) for the Chrome extension, built
-  with [WXT](https://wxt.dev). No Rust, no WASM — the legacy `src/lib.rs` and
+  with [WXT](https://wxt.dev). No Rust; the only WASM is Lean compiled by Lasm
+  (below) — the legacy `src/lib.rs` and
   `Cargo.toml` are leftovers from a previous iteration and are not built.
 - **Build output**: `.output/chrome-mv3/`; release zip via `npm run zip`.
-- **Node**: 18+ (WXT requirement). Package manager: npm, with
+- **Node**: 24+ (`@lasm/cli` requirement). Package manager: npm, with
   `package-lock.json` committed (CI runs `npm ci`).
+- **Lean**: `lean/` is a Lake project compiled to WebAssembly by
+  [Lasm](https://www.npmjs.com/package/@lasm/cli) (`@lasm/cli` devDependency,
+  `@lasm/cli/vite` plugin in `wxt.config.ts`). `lean/Main.lean` publishes the
+  pure `LineStack/` functions to `extension/lean-core.js`; proofs live in
+  `lean/LineStack/Proofs/` (see `lean/PROOFS.md`, `lean/TRUSTED.md`,
+  `lean/SPIKE.md`).
 
 ## Local commands agents must run before finishing
 
@@ -19,11 +26,12 @@ Run from the repo root:
 ```sh
 npm run check      # node --check on every source file
 npm test           # node --test extension/core.test.js
+npm run proofs     # Lean proofs build, no sorry / non-standard axioms
 npm run build      # WXT production build -> .output/chrome-mv3/
 npm run zip        # WXT package -> .output/<name>-<version>-chrome.zip
 ```
 
-CI runs the same four gates. Match them locally before pushing.
+CI runs the same gates (plus `npm run test:lean-artifact` after the build). Match them locally before pushing.
 
 ## Architecture rules
 

@@ -1,0 +1,10 @@
+name = "LineStack"
+version = "0.1.0"
+defaultTargets = ["LineStack"]
+
+# Pure logic (no Lasm.JS) plus its proofs. `lake build` checks it with plain
+# Lean 4.35.0; `npm run proofs` (repo root) runs it with Lasm's bundled Lean.
+# Main.lean is the Lasm browser program that exposes these functions to JS;
+# it is built by the Vite plugin (`@lasm/cli/vite`), not by Lake.
+[[lean_lib]]
+name = "LineStack"

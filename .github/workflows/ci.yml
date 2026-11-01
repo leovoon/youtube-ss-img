@@ -14,7 +14,7 @@ jobs:
       - name: Install Node
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
 
       - name: Install dependencies
@@ -27,8 +27,14 @@ jobs:
       - name: Unit tests
         run: npm test
 
+      - name: Lean proofs
+        run: npm run proofs
+
       - name: WXT build (chrome-mv3)
         run: npm run build
+
+      - name: Lean artifact smoke test
+        run: npm run test:lean-artifact
 
       - name: Package zip
         run: npm run zip

@@ -9,10 +9,13 @@
     "build": "wxt build",
     "zip": "wxt zip",
     "package": "wxt zip",
-    "check": "node --check extension/core.js && node --check extension/engine.js && node --check extension/store.js && node --check extension/icons.js && node --check extension/entrypoints/sidepanel/main.js && node --check extension/entrypoints/background.js && node --check extension/entrypoints/content.js",
-    "test": "node --test extension/core.test.js"
+    "check": "node --check extension/core.js && node --check extension/engine.js && node --check extension/store.js && node --check extension/icons.js && node --check extension/lean-core.js && node --check extension/entrypoints/sidepanel/main.js && node --check extension/entrypoints/background.js && node --check extension/entrypoints/content.js",
+    "test": "node --test extension/core.test.js",
+    "proofs": "node lean/check-proofs.mjs",
+    "test:lean-artifact": "node lean/test/artifact-smoke.mjs"
   },
   "devDependencies": {
+    "@lasm/cli": "0.3.6",
     "wxt": "^0.20.0"
   }
 }

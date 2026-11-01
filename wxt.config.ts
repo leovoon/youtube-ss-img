@@ -1,4 +1,5 @@
 import { defineConfig } from 'wxt';
+import lasm from '@lasm/cli/vite';
 
 // WXT (https://wxt.dev) drives the extension build.
 //
@@ -15,6 +16,8 @@ export default defineConfig({
   outDir: '.output',
   browser: 'chrome',
   manifestVersion: 3,
+  // Lean sources (lean/*.lean?lasm) compile to WebAssembly through Lasm.
+  vite: () => ({ plugins: [lasm()] }),
   manifest: {
     name: 'YouTube Screenshot with Subtitles — Frame & Caption Capture',
     description:
@@ -33,6 +36,10 @@ export default defineConfig({
         48: 'icons/icon48.png',
         128: 'icons/icon128.png',
       },
+    },
+    // 'wasm-unsafe-eval' lets the side panel compile the Lean (Lasm) WebAssembly.
+    content_security_policy: {
+      extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self';",
     },
     permissions: ['activeTab', 'scripting', 'storage', 'sidePanel', 'unlimitedStorage'],
     host_permissions: ['https://*.youtube.com/*'],

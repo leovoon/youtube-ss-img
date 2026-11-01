@@ -5,6 +5,9 @@
 .output/
 .wxt/
 
+# Lake build output of the Lean project
+lean/.lake/
+
 .DS_Store
 *.log
 node_modules/
