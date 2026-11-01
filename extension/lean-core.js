@@ -36,7 +36,14 @@ export const maxPageHeight = exported.maxPageHeight;
 // The page height table, read from the Lean maxPageHeight (engine.js
 // re-exports it).
 export const MAX_PAGE_HEIGHT = { 720: maxPageHeight(720), 1080: maxPageHeight(1080) };
-export const lineStackCrop = exported.lineStackCrop;
+// Pass only the crop fields: frames carry multi-MB data: URLs in `source`,
+// and Lasm copies plain objects key by key into Lean.
+const CROP_KEYS = ['cropTop', 'cropBottom', 'cropRatio'];
+export function lineStackCrop(image, bottomKeepRatio) {
+  const picked = {};
+  for (const k of CROP_KEYS) if (image != null && k in image) picked[k] = image[k];
+  return exported.lineStackCrop(picked, bottomKeepRatio);
+}
 export const lineStackItemHeight = exported.lineStackItemHeight;
 export const clampNum = exported.clampNum;
 export const coverRect = exported.coverRect;
