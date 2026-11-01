@@ -25,6 +25,9 @@
 // source-cropped to their bottom band (sy = h*(1-ratio), sh = h*ratio) so the
 // output becomes: full keyframe(s) + a continuous ribbon of subtitle lines.
 // ============================================================================
+// The pure layout math (pagination, crop, sizes, cover-fit, collage cells) is
+// the Lean-compiled LineStack engine (extension/lean-core.js, proofs in
+// lean/LineStack/Proofs/Engine.lean); this file decodes and draws around it.
 
 import {
   MAX_PAGE_HEIGHT,
@@ -34,7 +37,7 @@ import {
   lineStackItemHeight,
   coverRect,
   collageLayout,
-} from './engine-math.js';
+} from './lean-core.js';
 
 export const LINESTACK_DEFAULTS = {
   outputWidth: 1080,
@@ -207,7 +210,7 @@ function roundRect(ctx, x, y, w, h, r) {
 }
 
 // cover-fit source into cell, with an optional per-image view transform
-// (see coverRect in engine-math.js).
+// (see coverRect in lean-core.js, lean/LineStack/Engine.lean).
 function drawCover(ctx, b, natW, natH, x, y, w, h, r, view) {
   ctx.save();
   ctx.beginPath();

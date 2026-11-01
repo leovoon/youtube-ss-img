@@ -1,8 +1,8 @@
 import LineStack.Core
 
-/-! Pure math of extension/engine-math.js (the layout math engine.js draws
-with): LineStack pagination, per-image crop and height, the cover-fit rect,
-and collage cell layout.
+/-! Pure math of extension/engine.js (the layout math it draws with; the
+original JS is extension/reference/engine-math.js): LineStack pagination,
+per-image crop and height, the cover-fit rect, and collage cell layout.
 
 Like Core.lean, numeric functions are written once over the operations they
 need, proved at `Rat` (LineStack/Proofs/Engine.lean) and run at `Float`
@@ -30,7 +30,7 @@ instance : JsInfinity Rat := ⟨fun _ => true, fun o => o.getD 0⟩
 
 /-! ## LineStack pages -/
 
-/-- `MAX_PAGE_HEIGHT` of extension/engine-math.js: output width ↦ page limit. -/
+/-- `MAX_PAGE_HEIGHT` of extension/reference/engine-math.js: output width ↦ page limit. -/
 def maxPageHeightTable : List (Nat × Nat) := [(720, 18000), (1080, 12000)]
 
 /-- `maxPageHeight`: the table entry for `outputWidth`, else the 720 entry. -/
@@ -53,7 +53,7 @@ def paginateFrom {α β : Type} [Add α] [LT α] [DecidableRel (α := α) (· < 
       ⟨cur, curH⟩ :: paginateFrom height maxHeight [it] (0 + height it) rest
     else paginateFrom height maxHeight (cur ++ [it]) (curH + height it) rest
 
-/-- `paginate` of extension/engine-math.js: start a new page when the next
+/-- `paginate` of extension/reference/engine-math.js: start a new page when the next
 item would push the current (non-empty) page over `maxHeight`. -/
 def paginate {α β : Type} [Add α] [LT α] [DecidableRel (α := α) (· < ·)] [OfNat α 0]
     (height : β → α) (items : List β) (maxHeight : α) : List (Page β α) :=
@@ -96,12 +96,12 @@ def clampCrop (top bottom : α) : Crop α :=
   let cropTop := max 0 (min (1 - 0.05) top)
   { cropTop, cropBottom := max 0 (min (1 - cropTop - 0.05) bottom), keptRatio }
 
-/-- `lineStackCrop` of extension/engine-math.js. -/
+/-- `lineStackCrop` of extension/reference/engine-math.js. -/
 def lineStackCrop (input : CropInput α) (bottomKeepRatio : α) : Crop α :=
   let requested := requestedCrop input bottomKeepRatio
   clampCrop requested.1 requested.2
 
-/-- `lineStackItemHeight` of extension/engine-math.js. -/
+/-- `lineStackItemHeight` of extension/reference/engine-math.js. -/
 def lineStackItemHeight [Round α] (natW natH : α) (isKeyframe : Bool) (keptRatio outputWidth : α) : α :=
   let scale := outputWidth / natW
   let keptH := if isKeyframe then natH else Round.round (natH * keptRatio)
@@ -117,7 +117,7 @@ structure View (α : Type) where
   offsetX : α
   offsetY : α
 
-/-- `coverRect` of extension/engine-math.js: the destination rect that
+/-- `coverRect` of extension/reference/engine-math.js: the destination rect that
 cover-fits a `natW × natH` source into `cell`, panned by the view offsets. -/
 def coverRect (natW natH : α) (cell : Rect α) (view : View α) : Rect α :=
   let zoom := max 1 (view.zoom.getD 1)
@@ -265,7 +265,7 @@ def masonryLayout [JsInfinity α] (c : CollageConfig α) (items : List (CollageI
   let result := masonryCells c (List.replicate c.cols c.gap) items
   { cells := result.1, height := listMax result.2 }
 
-/-- `collageLayout` of extension/engine-math.js. -/
+/-- `collageLayout` of extension/reference/engine-math.js. -/
 def collageLayout [JsInfinity α] (c : CollageConfig α) (items : List (CollageItem α)) : CollageLayout α :=
   match c.kind with
   | .masonry => masonryLayout c items

@@ -50,3 +50,15 @@ loader chunk 36 kB, notices 97 kB). Lasm reports 124.6 KiB brotli transfer.
   built artifact as `artifact-smoke.mjs` does, or a split pure-JS/Lean module).
 - CI moves to Node 24 (Lasm requires it); a cold CI build downloads Lean and
   Lasm's toolchain (npm optional deps + first-build extraction).
+
+## Resolution (stage 4)
+
+- `extension/core.js` and `extension/engine.js` now import the Lean
+  functions statically, so the loader is bundled into the side panel chunk
+  (no separate `chunks/lean-core-*.js`). Node tests run the same Lasm build
+  through `lean/test/lasm-node.mjs` (a `?lasm` resolve hook plus
+  `document`/`fetch` stubs) after `lean/test/build-lean.mjs`;
+  `lean/test/artifact-smoke.mjs` checks the extension ships the same Wasm.
+- The content script imports `extension/content-core.js` (JS URL parser +
+  `chooseActiveVideoIndex` mirror). The content-script probe above now only
+  tries `WebAssembly.compile` (there is no loader chunk left to import).

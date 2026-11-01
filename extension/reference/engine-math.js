@@ -1,9 +1,9 @@
-// Pure layout math of extension/engine.js (no Canvas, no DOM, no chrome.*):
-// LineStack pagination and per-image crop/size, collage cell layout, and the
-// cover-fit rect. engine.js does the decoding and drawing around these.
-// Ported to Lean in lean/LineStack/Engine.lean (proofs in
-// lean/LineStack/Proofs/Engine.lean); lean/test/engine-differential.mjs
-// checks the built Lean artifact against this module.
+// Test oracle: the original JS of extension/engine.js's pure layout math
+// (LineStack pagination and per-image crop/size, collage cell layout, the
+// cover-fit rect). Not shipped: engine.js uses the Lean port
+// (lean/LineStack/Engine.lean via extension/lean-core.js), and
+// lean/test/engine-differential.test.mjs checks the Lean build against
+// this module.
 
 export const MAX_PAGE_HEIGHT = { 720: 18000, 1080: 12000 };
 

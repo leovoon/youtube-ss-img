@@ -1,15 +1,18 @@
-// Differential test: every extension/engine-math.js export ported to Lean
-// (lean/LineStack/Engine.lean, built into .output/chrome-mv3 by
-// `npm run build`) must return exactly what the JS returns, on seeded random
-// inputs. Numbers are compared with Object.is (so -0, NaN and Infinity
-// count); paginate is also checked for item identity.
-//   npm run build && node lean/test/engine-differential.mjs [cases-per-function]
+// Differential test: the layout math extension/engine.js uses, backed by Lean
+// (extension/lean-core.js over lean/LineStack/Engine.lean, the browser build
+// of lean/Main.lean), must return exactly what the original JS
+// (extension/reference/engine-math.js) returns, on seeded random inputs.
+// Numbers are compared with Object.is (so -0, NaN and Infinity count);
+// paginate is also checked for item identity. Part of `npm test`:
+//   node lean/test/build-lean.mjs && node --import ./lean/test/lasm-node.mjs --test lean/test/engine-differential.test.mjs
+// LINESTACK_DIFF_CASES sets the cases per function (default 2000).
+import test from 'node:test';
 import assert from 'node:assert/strict';
-import * as js from '../../extension/engine-math.js';
-import { loadLeanArtifact } from './load-artifact.mjs';
+import * as js from '../../extension/reference/engine-math.js';
+import * as lean from '../../extension/lean-core.js';
+import { MAX_PAGE_HEIGHT as ENGINE_MAX_PAGE_HEIGHT } from '../../extension/engine.js';
 
-const { lean } = await loadLeanArtifact();
-const CASES = Number(process.argv[2] ?? 2000);
+const CASES = Number(process.env.LINESTACK_DIFF_CASES ?? 2000);
 
 // mulberry32, fixed seed: failures are reproducible.
 let seed = 0x5eed4321;
@@ -41,21 +44,27 @@ function same(actual, expected, path = '') {
 }
 
 function check(name, makeArgs, compare = same) {
-  for (let i = 0; i < CASES; i++) {
-    const args = makeArgs();
-    let expected;
-    let actual;
-    try {
-      expected = js[name](...args);
-      actual = lean[name](...args);
-      compare(actual, expected, name);
-    } catch (error) {
-      console.error(`${name} differs on case ${i}:`, args, '\njs:', JSON.stringify(expected), '\nlean:', JSON.stringify(actual));
-      throw error;
+  test(`${name} (Lean vs original JS, ${CASES} cases)`, () => {
+    for (let i = 0; i < CASES; i++) {
+      const args = makeArgs();
+      let expected;
+      let actual;
+      try {
+        expected = js[name](...args);
+        actual = lean[name](...args);
+        compare(actual, expected, name);
+      } catch (error) {
+        console.error(`${name} differs on case ${i}:`, args, '\njs:', JSON.stringify(expected), '\nlean:', JSON.stringify(actual));
+        throw error;
+      }
     }
-  }
-  console.log(`ok ${name} (${CASES} cases)`);
+  });
 }
+
+test('MAX_PAGE_HEIGHT', () => {
+  same(lean.MAX_PAGE_HEIGHT, js.MAX_PAGE_HEIGHT, 'MAX_PAGE_HEIGHT');
+  assert.equal(ENGINE_MAX_PAGE_HEIGHT, lean.MAX_PAGE_HEIGHT);
+});
 
 check('maxPageHeight', () => [pick([720, 1080, 1440, 0, -0, NaN, undefined, null, 1080.5, 719])]);
 
@@ -124,5 +133,3 @@ check('collageLayout', () => {
   };
   return [items, c];
 });
-
-console.log('lean engine differential ok');

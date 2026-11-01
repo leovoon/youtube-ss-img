@@ -1,4 +1,5 @@
-/-! Pure logic of extension/core.js (no JavaScript, no Lasm.JS).
+/-! Pure logic of extension/core.js (no JavaScript, no Lasm.JS); the original
+JS is extension/reference/core.js.
 
 Numeric functions are written once over the ordered-arithmetic operations
 they need, proved at `Rat` (LineStack/Proofs), and instantiated at `Float`

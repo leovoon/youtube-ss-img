@@ -1,16 +1,19 @@
-// Differential test: every core.js export ported to Lean (lean/LineStack/
-// Core.lean, built into .output/chrome-mv3 by `npm run build`) must return
-// exactly what extension/core.js returns, on seeded random inputs. Results
-// are compared with Object.is (so -0, NaN and Infinity count), and object
-// identity is checked where callers rely on it (reorderByInsertion,
-// latestCaptureFrame).
-//   npm run build && node lean/test/core-differential.mjs [cases-per-function]
+// Differential test: every export of extension/core.js backed by Lean
+// (lean/LineStack/Core.lean, the browser build of lean/Main.lean) must return
+// exactly what the original JS (extension/reference/core.js) returns, on
+// seeded random inputs; so must the content script's JS mirror
+// (extension/content-core.js). Results are compared with Object.is (so -0,
+// NaN and Infinity count), and object identity is checked where callers rely
+// on it (reorderByInsertion, latestCaptureFrame). Part of `npm test`:
+//   node lean/test/build-lean.mjs && node --import ./lean/test/lasm-node.mjs --test lean/test/core-differential.test.mjs
+// LINESTACK_DIFF_CASES sets the cases per function (default 2000).
+import test from 'node:test';
 import assert from 'node:assert/strict';
-import * as js from '../../extension/core.js';
-import { loadLeanArtifact } from './load-artifact.mjs';
+import * as reference from '../../extension/reference/core.js';
+import * as contentCore from '../../extension/content-core.js';
+import * as lean from '../../extension/core.js';
 
-const { lean } = await loadLeanArtifact();
-const CASES = Number(process.argv[2] ?? 2000);
+const CASES = Number(process.env.LINESTACK_DIFF_CASES ?? 2000);
 
 // mulberry32, fixed seed: failures are reproducible.
 let seed = 0x5eed1234;
@@ -39,26 +42,34 @@ function same(actual, expected, path = '') {
   }
 }
 
-function check(name, makeArgs, compare = same) {
-  for (let i = 0; i < CASES; i++) {
-    const args = makeArgs();
-    let expected;
-    let actual;
-    try {
-      expected = js[name](...args);
-      actual = lean[name](...args);
-      compare(actual, expected, name);
-    } catch (error) {
-      console.error(`${name} differs on case ${i}:`, JSON.stringify(args), '\njs:', expected, '\nlean:', actual);
-      throw error;
+function check(name, makeArgs, compare = same, js = reference) {
+  test(`${name} (${js === reference ? 'Lean vs original JS' : 'Lean vs content-script JS mirror'}, ${CASES} cases)`, () => {
+    for (let i = 0; i < CASES; i++) {
+      const args = makeArgs();
+      let expected;
+      let actual;
+      try {
+        expected = js[name](...args);
+        actual = lean[name](...args);
+        compare(actual, expected, name);
+      } catch (error) {
+        console.error(`${name} differs on case ${i}:`, JSON.stringify(args), '\njs:', expected, '\nlean:', actual);
+        throw error;
+      }
     }
-  }
-  console.log(`ok ${name} (${CASES} cases)`);
+  });
 }
 
-same(lean.AUTO_DEDUP_HASH_THRESHOLD, js.AUTO_DEDUP_HASH_THRESHOLD, 'AUTO_DEDUP_HASH_THRESHOLD');
+test('AUTO_DEDUP_HASH_THRESHOLD', () => {
+  same(lean.AUTO_DEDUP_HASH_THRESHOLD, reference.AUTO_DEDUP_HASH_THRESHOLD, 'AUTO_DEDUP_HASH_THRESHOLD');
+});
 
-check('chooseActiveVideoIndex', () => [Array.from({ length: int(0, 6) }, () => {
+test('canonicalYouTubeVideoId is the original JS', () => {
+  assert.equal(lean.canonicalYouTubeVideoId, contentCore.canonicalYouTubeVideoId);
+  assert.equal(contentCore.canonicalYouTubeVideoId.toString(), reference.canonicalYouTubeVideoId.toString());
+});
+
+const videoCandidates = () => [Array.from({ length: int(0, 6) }, () => {
   const candidate = {
     visible: random() < 0.8,
     playing: bool(),
@@ -67,7 +78,9 @@ check('chooseActiveVideoIndex', () => [Array.from({ length: int(0, 6) }, () => {
   const ratio = pick([undefined, null, 'absent', 0, 0.1, 0.2499, 0.25, 0.5, 0.95, 1, random()]);
   if (ratio !== 'absent') candidate.visibleRatio = ratio;
   return candidate;
-})]);
+})];
+check('chooseActiveVideoIndex', videoCandidates);
+check('chooseActiveVideoIndex', videoCandidates, same, contentCore);
 
 class FakeDomRect {
   constructor(left, top, width, height) {
@@ -108,17 +121,18 @@ const reorderCompare = (items) => (actual, expected) => {
   assert.equal(actual.length, expected.length);
   for (let k = 0; k < expected.length; k++) assert.equal(actual[k], expected[k], `item ${k} (identity)`);
 };
-for (let i = 0; i < CASES; i++) {
-  const items = Array.from({ length: int(0, 6) }, (_, k) => ({ id: k }));
-  const args = [items, int(-2, items.length + 2), int(-2, items.length + 2)];
-  try {
-    reorderCompare(items)(lean.reorderByInsertion(...args), js.reorderByInsertion(...args));
-  } catch (error) {
-    console.error('reorderByInsertion differs on', JSON.stringify(args));
-    throw error;
+test(`reorderByInsertion (Lean vs original JS, ${CASES} cases)`, () => {
+  for (let i = 0; i < CASES; i++) {
+    const items = Array.from({ length: int(0, 6) }, (_, k) => ({ id: k }));
+    const args = [items, int(-2, items.length + 2), int(-2, items.length + 2)];
+    try {
+      reorderCompare(items)(lean.reorderByInsertion(...args), reference.reorderByInsertion(...args));
+    } catch (error) {
+      console.error('reorderByInsertion differs on', JSON.stringify(args));
+      throw error;
+    }
   }
-}
-console.log(`ok reorderByInsertion (${CASES} cases)`);
+});
 
 check('latestCaptureFrame', () => [Array.from({ length: int(0, 3) }, (_, k) => ({ id: k }))], (actual, expected) =>
   assert.equal(actual, expected));
@@ -164,5 +178,3 @@ check('isDuplicateAutoCapture', () => {
   if (threshold !== 'default') args.push(threshold);
   return args;
 });
-
-console.log('lean core differential ok');

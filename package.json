@@ -9,10 +9,10 @@
     "build": "wxt build",
     "zip": "wxt zip",
     "package": "wxt zip",
-    "check": "node --check extension/core.js && node --check extension/engine.js && node --check extension/engine-math.js && node --check extension/store.js && node --check extension/icons.js && node --check extension/lean-core.js && node --check extension/entrypoints/sidepanel/main.js && node --check extension/entrypoints/background.js && node --check extension/entrypoints/content.js",
-    "test": "node --test extension/core.test.js extension/engine-math.test.js",
+    "check": "node --check extension/core.js && node --check extension/content-core.js && node --check extension/engine.js && node --check extension/lean-core.js && node --check extension/reference/core.js && node --check extension/reference/engine-math.js && node --check extension/store.js && node --check extension/icons.js && node --check extension/entrypoints/sidepanel/main.js && node --check extension/entrypoints/background.js && node --check extension/entrypoints/content.js && node --check lean/test/build-lean.mjs && node --check lean/test/lean-build-path.mjs && node --check lean/test/lasm-node.mjs && node --check lean/test/artifact-smoke.mjs",
+    "test": "node lean/test/build-lean.mjs && node --import ./lean/test/lasm-node.mjs --test extension/core.test.js extension/engine.test.js lean/test/core-differential.test.mjs lean/test/engine-differential.test.mjs",
     "proofs": "node lean/check-proofs.mjs",
-    "test:lean-artifact": "node lean/test/artifact-smoke.mjs && node lean/test/core-differential.mjs && node lean/test/engine-differential.mjs"
+    "test:lean-artifact": "node lean/test/artifact-smoke.mjs"
   },
   "devDependencies": {
     "@lasm/cli": "0.3.6",

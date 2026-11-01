@@ -10,9 +10,6 @@ import {
   dHashFromGray,
   isDuplicateAutoCapture,
 } from '../../core.js';
-// Lasm spike: load the Lean-compiled core in the side panel so its wasm ships
-// and runs here; core.js moves onto it in a later stage.
-import('../../lean-core.js').catch((error) => console.error('[lean-core]', error));
 import {
   loadFrames,
   saveFrames as writeFrames,

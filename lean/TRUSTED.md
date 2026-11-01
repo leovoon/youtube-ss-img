@@ -1,20 +1,33 @@
 # What the proofs do not cover (trusted)
 
-- **Lean port vs `extension/core.js`.** That `LineStack/Core.lean` computes
-  what `core.js` computes is not proved. It is checked by
-  `lean/test/core-differential.mjs` (in `npm run test:lean-artifact`): the
-  built artifact and `core.js` on seeded random inputs, compared with
-  `Object.is` (and object identity where callers rely on it). In particular
+- **Lean port vs the original `core.js`** (kept as the oracle
+  `extension/reference/core.js`; `extension/core.js` now re-exports the Lean
+  functions). That `LineStack/Core.lean` computes what the original computes
+  is not proved. It is checked by `lean/test/core-differential.test.mjs` (in
+  `npm test`): `extension/core.js` (Lean) and the original on seeded random
+  inputs, compared with `Object.is` (and object identity where callers rely
+  on it). In particular
   `chooseActiveVideoIndex` replaces the JS stable sort with a left scan that
   keeps the first best candidate (`ranksAhead`); that the two agree,
   including ties, is tested, not proved.
-- **Lean port vs `extension/engine-math.js`.** Likewise not proved; checked
-  by `lean/test/engine-differential.mjs` (seeded, `Object.is` on every
+- **Lean port vs the original engine math** (kept as the oracle
+  `extension/reference/engine-math.js`). Likewise not proved; checked by
+  `lean/test/engine-differential.test.mjs` (seeded, `Object.is` on every
   number, including the tiny `1 − 0.95 − 0.05` crop residue, `-0` and `NaN`,
   plus item identity for `paginate`). engine.js (Canvas drawing, bitmap
   decoding, captions, watermark, `wrapTextToWidth`) stays JS; it calls the
-  pure functions in `engine-math.js`, which is a plain-JS module (the content
-  script and the render path stay synchronous and do not load WebAssembly).
+  Lean functions synchronously through `extension/lean-core.js`.
+- **The content-script mirror** (`extension/content-core.js`). The content
+  script cannot load the WebAssembly (SPIKE.md), so it runs a JS copy of
+  `chooseActiveVideoIndex`; `core-differential.test.mjs` checks it against
+  the Lean build on seeded random inputs. `canonicalYouTubeVideoId` lives
+  there too (plain JS, trusted).
+- **The Node test harness** (`lean/test/build-lean.mjs`,
+  `lean/test/lasm-node.mjs`). `npm test` builds `lean/Main.lean` as the Vite
+  plugin does and runs it under Node with stubbed `document`/`fetch`;
+  `npm run test:lean-artifact` checks the extension ships the same Wasm
+  bytes. The bundled loader and the side-panel runtime (Chromium) are only
+  checked manually (`lean/test/playwright-sidepanel.mjs`).
 - **Float vs Rat/Int.** Numeric functions are defined once, generically over
   the ordered-arithmetic operations they need (plus `Ceil` for `Math.ceil`).
   Proofs instantiate them at `Rat` (`clamp` at `Int`); the extension runs them

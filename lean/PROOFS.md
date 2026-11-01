@@ -4,11 +4,13 @@ Checked by `npm run proofs` (builds `LineStack` with Lasm's Lean 4.35.0, then
 `Axioms.lean` rejects `sorry` and any axiom beyond `propext`,
 `Classical.choice`, `Quot.sound`). Numeric theorems are stated at `Int`
 (`clamp`) or `Rat` (everything else); the runtime uses the same definitions
-at `Float` (see [TRUSTED.md](TRUSTED.md)). That the Lean port returns what
-`extension/core.js` and `extension/engine-math.js` return is tested, not
-proved: `lean/test/core-differential.mjs` and
-`lean/test/engine-differential.mjs` (part of `npm run test:lean-artifact`)
-compare the built artifact with the JS on seeded random inputs.
+at `Float` (see [TRUSTED.md](TRUSTED.md)). `extension/core.js` and `extension/engine.js` run
+these definitions (via `extension/lean-core.js`). That the Lean port returns
+what the original JS (`extension/reference/core.js`,
+`extension/reference/engine-math.js`) returns is tested, not proved:
+`lean/test/core-differential.test.mjs` and
+`lean/test/engine-differential.test.mjs` (part of `npm test`) compare the
+Lean build with the original JS on seeded random inputs (2000 per function).
 
 Helper lemmas (`mismatches_*`, `collapseSpaces_idem`, `normalizeChars_idem`,
 `cons_eraseIdx_perm`, `reorderByInsertion_of_moves`/`_of_not_moves`,
@@ -79,7 +81,7 @@ listed.
 | `captionsMatch_self` | A caption always matches itself. |
 | `isDuplicateAutoCapture_self` | The same capture (with a non-empty hash) twice is a duplicate at any threshold ≥ 0. |
 
-## Engine math (`LineStack/Proofs/Engine.lean`, port of `extension/engine-math.js`)
+## Engine math (`LineStack/Proofs/Engine.lean`, port of `extension/reference/engine-math.js`)
 
 Collage theorems assume `CollageFits c`: `gap ≥ 0`, room for the gaps
 (`gap · (cols + 1) ≤ outputWidth`, i.e. `cellW ≥ 0`) and `cellAspect > 0`;
@@ -103,7 +105,7 @@ canvas" (`InsideCanvas`) means a gap from every edge: `gap ≤ x`,
 | `clampCrop_exact` | Requested crops with `top, bottom ≥ 0` and `top + bottom ≤ 0.95` are kept as is, and `keptRatio = 1 − top − bottom`. |
 | `clampCrop_partition` | For non-negative requested crops, `cropTop + keptRatio + cropBottom = 1`: the kept band ends exactly at the bottom crop. |
 | `requestedCrop_nonneg` | The requested crops are non-negative unless an image's `cropTop`/`cropBottom` is negative, its legacy `cropRatio` exceeds 1, or `bottomKeepRatio` exceeds 1. |
-| `lineStackCrop_negative_overflow` | **Flagged JS behavior (kept):** `keptRatio` is computed from the unclamped crops, so `{cropTop: −0.5, cropBottom: 0}` gives `cropTop = 0` but `keptRatio = 1.5` — the source band `[cropTop, cropTop + keptRatio]` runs past the image bottom. Pinned in `extension/engine-math.test.js`. |
+| `lineStackCrop_negative_overflow` | **Flagged JS behavior (kept):** `keptRatio` is computed from the unclamped crops, so `{cropTop: −0.5, cropBottom: 0}` gives `cropTop = 0` but `keptRatio = 1.5` — the source band `[cropTop, cropTop + keptRatio]` runs past the image bottom. Pinned in `extension/engine.test.js`. |
 | **lineStackItemHeight** | |
 | `lineStackItemHeight_spec` | With `natW > 0` and non-negative `natH`, `keptRatio`, `outputWidth`: the height is a whole, non-negative number of pixels. |
 | `lineStackItemHeight_keyframe` | A keyframe keeps the whole frame: `round(natH · outputWidth / natW)`. |
@@ -113,7 +115,7 @@ canvas" (`InsideCanvas`) means a gap from every edge: `gap ≤ x`,
 | **collageLayout** | |
 | `collageLayout_length` | One cell per item, for every layout. |
 | `collageLayout_inside` | Every cell (grid, strip, masonry) lies inside the canvas. |
-| `collageLayout_disjoint` | Grid and strip cells never overlap. Masonry non-overlap is **not** proved; a random-layout test in `extension/engine-math.test.js` checks it (and containment) at `Float`. |
+| `collageLayout_disjoint` | Grid and strip cells never overlap. Masonry non-overlap is **not** proved; a random-layout test in `extension/engine.test.js` checks it (and containment) at `Float`. |
 | `gridCell_inside` / `stripCell_inside` | Per-cell versions of `collageLayout_inside`. |
 | `gridCell_disjoint` / `stripCell_disjoint` | Distinct grid (strip) cells do not overlap. |
 | `masonryChoice_some` | The masonry search always picks a start column with `best + span ≤ cols`, and `bestTop` is that span's bottom — never the `Infinity` initial value. |

@@ -9,7 +9,7 @@ import {
   clampNum,
   coverRect,
   collageLayout,
-} from './engine-math.js';
+} from './lean-core.js'; // engine.js's layout math (the Lean port)
 import { MAX_PAGE_HEIGHT as ENGINE_MAX_PAGE_HEIGHT } from './engine.js';
 
 test('engine.js re-exports MAX_PAGE_HEIGHT', () => {

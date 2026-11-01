@@ -1,6 +1,6 @@
 import LineStack.Core
 
-/-! Properties of LineStack/Core.lean (the port of extension/core.js).
+/-! Properties of LineStack/Core.lean (the port of extension/reference/core.js).
 Numeric statements are at `Rat`; see PROOFS.md for the plain-English list. -/
 
 namespace LineStack.Proofs

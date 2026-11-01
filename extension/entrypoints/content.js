@@ -1,6 +1,6 @@
 // Content script for YouTube page
 import { defineContentScript } from '#imports';
-import { canonicalYouTubeVideoId, chooseActiveVideoIndex } from '../core.js';
+import { canonicalYouTubeVideoId, chooseActiveVideoIndex } from '../content-core.js';
 
 export default defineContentScript({
   matches: ['https://*.youtube.com/*'],

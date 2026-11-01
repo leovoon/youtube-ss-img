@@ -18,6 +18,17 @@ are defined in `.github/workflows/ci.yml`.
   pure `LineStack/` functions to `extension/lean-core.js`; proofs live in
   `lean/LineStack/Proofs/` (see `lean/PROOFS.md`, `lean/TRUSTED.md`,
   `lean/SPIKE.md`).
+- **Lean-backed modules**: `extension/core.js` (except
+  `canonicalYouTubeVideoId`) and the layout math of `extension/engine.js`
+  are thin re-exports of `extension/lean-core.js`, i.e. the Lean build; the
+  public API (names, sync calls) is unchanged. The originals are kept,
+  unshipped, as test oracles in `extension/reference/`. The content script
+  cannot run WebAssembly (`lean/SPIKE.md`), so it imports
+  `extension/content-core.js` (JS URL parser + `chooseActiveVideoIndex`
+  mirror). `npm test` builds `lean/Main.lean` (`lean/test/build-lean.mjs`)
+  and runs under `--import ./lean/test/lasm-node.mjs`; the differential tests
+  `lean/test/*-differential.test.mjs` compare Lean with the oracles and the
+  mirror on seeded random inputs.
 
 ## Local commands agents must run before finishing
 
@@ -25,7 +36,7 @@ Run from the repo root:
 
 ```sh
 npm run check      # node --check on every source file
-npm test           # node --test extension/core.test.js
+npm test           # Lean build + unit and differential tests (node --test)
 npm run proofs     # Lean proofs build, no sorry / non-standard axioms
 npm run build      # WXT production build -> .output/chrome-mv3/
 npm run zip        # WXT package -> .output/<name>-<version>-chrome.zip
@@ -38,9 +49,11 @@ CI runs the same gates (plus `npm run test:lean-artifact` after the build). Matc
 - **No new runtime dependencies without justification.** The extension is
   plain JS; the only devDependency is `wxt`. Anything new must be evaluated
   against the standard library and existing modules first.
-- **Keep `extension/core.js` pure.** No `chrome.*`, no DOM. It is shared by
-  the content script and the side panel and is the only module with
-  host-run unit tests (`extension/core.test.js`).
+- **Keep `extension/core.js` pure.** No `chrome.*`, no DOM (the Lean loader
+  in `lean-core.js` only mounts on a detached element). It is used by the
+  side panel; the content script uses `content-core.js` instead (no
+  WebAssembly there). Host-run unit tests: `extension/core.test.js`,
+  `extension/engine.test.js`.
 - **WXT owns the manifest.** `manifest.json` is generated; overrides belong
   in `wxt.config.ts` (permissions, commands, icons), never in a checked-in
   manifest. `extension/public/` holds verbatim-copied assets (`icons/`).
@@ -52,8 +65,11 @@ CI runs the same gates (plus `npm run test:lean-artifact` after the build). Matc
 
 ## Testing expectations
 
-- `extension/core.test.js` runs under `node --test`. When you add behavior
-  to `core.js`, add tests for it there.
+- `extension/core.test.js` and `extension/engine.test.js` run under
+  `node --test` (via `npm test`, against the Lean build). When you add
+  behavior to `core.js`, add tests for it there; when you change a Lean-backed
+  function, change `lean/LineStack/` and keep the oracle in
+  `extension/reference/` and the differential tests in step.
 - DOM/extension behavior is not unit-tested; verify entrypoint changes with
   `npm run build` plus a manual (or Playwright-driven) load of
   `.output/chrome-mv3` in Chromium before merging.

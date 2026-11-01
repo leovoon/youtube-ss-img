@@ -4,7 +4,7 @@ import LineStack.Engine
 default `max`/`min` on `Float` are `if x ≤ y then y else x`, which differ from
 `Math.max`/`Math.min` on `NaN` and on `±0`; `Float.round` rounds halves away
 from zero, `Math.round` toward `+∞`. These definitions follow ECMA-262 and
-are tested against JavaScript (lean/test/engine-differential.mjs), not
+are tested against JavaScript (lean/test/engine-differential.test.mjs), not
 proved (TRUSTED.md). -/
 
 namespace LineStack.JsFloat

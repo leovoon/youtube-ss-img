@@ -1,6 +1,6 @@
 import LineStack.Engine
 
-/-! Properties of LineStack/Engine.lean (the port of extension/engine-math.js).
+/-! Properties of LineStack/Engine.lean (the port of extension/reference/engine-math.js).
 Numeric statements are at `Rat`; see PROOFS.md for the plain-English list. -/
 
 namespace LineStack.Proofs
@@ -587,7 +587,7 @@ theorem collageLayout_inside (c : CollageConfig Rat) (hc : CollageFits c) (items
     exact gridCell_inside c hc _ i (List.mem_range.1 hi)
 
 /-- Grid and strip cells never overlap. (Masonry non-overlap is not proved;
-it is checked on random layouts in extension/engine-math.test.js.) -/
+it is checked on random layouts in extension/engine.test.js.) -/
 theorem collageLayout_disjoint (c : CollageConfig Rat) (hc : CollageFits c) (items : List (CollageItem Rat))
     (hkind : c.kind ≠ .masonry) (i j : Nat) (hij : i ≠ j) (a b : Rect Rat)
     (ha : (collageLayout c items).cells[i]? = some a) (hb : (collageLayout c items).cells[j]? = some b) :

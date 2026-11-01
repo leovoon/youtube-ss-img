@@ -1,6 +1,6 @@
 // Manual probe (not a CI gate): can a content script run the Lean wasm?
 // Copies .output/chrome-mv3, adds a probe content script for 127.0.0.1 pages
-// (the wasm and chunk made web-accessible), and loads a page without a CSP and
+// (the wasm made web-accessible), and loads a page without a CSP and
 // one with `script-src 'self'` (stricter pages behave like this). Prints what
 // worked. Needs Playwright (see playwright-sidepanel.mjs).
 import { chromium } from 'playwright';
@@ -13,7 +13,6 @@ import { fileURLToPath } from 'node:url';
 const built = fileURLToPath(new URL('../../.output/chrome-mv3', import.meta.url));
 const ext = mkdtempSync(join(tmpdir(), 'lean-cs-ext-'));
 cpSync(built, ext, { recursive: true });
-const chunk = readdirSync(join(ext, 'chunks')).find((f) => f.startsWith('lean-core-'));
 const wasm = readdirSync(join(ext, 'assets')).find((f) => f.endsWith('.wasm'));
 writeFileSync(join(ext, 'cs-probe.js'), `(async () => {
   const out = {};
@@ -22,10 +21,6 @@ writeFileSync(join(ext, 'cs-probe.js'), `(async () => {
     await WebAssembly.compile(bytes);
     out.compileWasm = 'ok';
   } catch (e) { out.compileWasm = 'ERR ' + String(e); }
-  try {
-    const lean = await import(chrome.runtime.getURL('chunks/${chunk}'));
-    out.importLeanCore = 'ok hammingDistance=' + lean.hammingDistance('0101', '0110');
-  } catch (e) { out.importLeanCore = 'ERR ' + e.message; }
   document.documentElement.dataset.probe = JSON.stringify(out);
 })();`);
 const manifest = JSON.parse(readFileSync(join(ext, 'manifest.json'), 'utf8'));

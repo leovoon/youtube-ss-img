@@ -117,7 +117,7 @@ private def finiteOrZero : Data → Float
   | .number n => if n.isFinite then n else 0
   | _ => 0
 
-/-- `{ x, y, w, h }` of extension/engine-math.js. -/
+/-- `{ x, y, w, h }` of extension/reference/engine-math.js. -/
 private def rectData (r : LineStack.Rect Float) : Data :=
   obj [("x", toJS r.left), ("y", toJS r.top), ("w", toJS r.width), ("h", toJS r.height)]
 

@@ -3,9 +3,11 @@
 // on a detached element; its `main` (lean/Main.lean) publishes synchronous JS
 // functions on `element.lineStack`. Module evaluation waits for that (top-level
 // await), so every export is a plain synchronous function once imported.
-// Needs a DOM (`document`), so it runs in extension pages, not in Node.
-// Exports mirror extension/core.js and extension/engine-math.js (same names
-// and signatures).
+// Needs `document`: it runs in extension pages (Node tests stub it, see
+// lean/test/lasm-node.mjs).
+// extension/core.js and extension/engine.js re-export these; the exports keep
+// the names and signatures of the original JS (extension/reference/core.js and
+// extension/reference/engine-math.js, the test oracles).
 import lean from '../lean/Main.lean?lasm';
 
 const host = document.createElement('div');
@@ -31,6 +33,9 @@ export function reorderByInsertion(items, fromIndex, insertionIndex) {
 }
 
 export const maxPageHeight = exported.maxPageHeight;
+// The page height table, read from the Lean maxPageHeight (engine.js
+// re-exports it).
+export const MAX_PAGE_HEIGHT = { 720: maxPageHeight(720), 1080: maxPageHeight(1080) };
 export const lineStackCrop = exported.lineStackCrop;
 export const lineStackItemHeight = exported.lineStackItemHeight;
 export const clampNum = exported.clampNum;
