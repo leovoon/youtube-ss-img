@@ -4,6 +4,7 @@
 //   npm i --no-save playwright && npx playwright install chromium
 //   npm run build && node lean/test/playwright-sidepanel.mjs
 import { chromium } from 'playwright';
+import * as core from '../../extension/core.js';
 import { mkdtempSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -31,13 +32,24 @@ const result = await page.evaluate(async (chunk) => {
     marks: performance.getEntriesByType('mark').map((e) => e.name),
     clamp: [lean.clamp(-5, 0, 10), lean.clamp(15, 0, 10), lean.clamp(0.25, -1, 1)],
     hamming: [lean.hammingDistance('0101', '0110'), lean.hammingDistance('1111', '1111'), String(lean.hammingDistance('', ''))],
+    // A real DOMRect (read by reference) and a Uint8Array (copied as bytes).
+    insertion: lean.insertionIndexForPoint(3, new DOMRect(0, 0, 100, 200), 50, 150),
+    dHash: lean.dHashFromGray(Uint8Array.from({ length: 72 }, (_, i) => (i * 37) % 256)),
+    reorder: lean.reorderByInsertion(['a', 'b', 'c'], 0, 3),
     tenThousandCallsMs: performance.now() - started,
   };
 }, chunk);
 await ctx.close();
 console.log(JSON.stringify(result));
-const expected = JSON.stringify({ clamp: [0, 10, 0.25], hamming: [2, 0, 'Infinity'] });
-if (JSON.stringify({ clamp: result.clamp, hamming: result.hamming }) !== expected || errors.length) {
+const expected = JSON.stringify({
+  clamp: [0, 10, 0.25],
+  hamming: [2, 0, 'Infinity'],
+  insertion: 4,
+  dHash: core.dHashFromGray(Uint8Array.from({ length: 72 }, (_, i) => (i * 37) % 256)),
+  reorder: ['b', 'c', 'a'],
+});
+const { clamp, hamming, insertion, dHash, reorder } = result;
+if (JSON.stringify({ clamp, hamming, insertion, dHash, reorder }) !== expected || errors.length) {
   console.error('side panel check failed', errors);
   process.exit(1);
 }
