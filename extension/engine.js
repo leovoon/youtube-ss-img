@@ -26,6 +26,16 @@
 // output becomes: full keyframe(s) + a continuous ribbon of subtitle lines.
 // ============================================================================
 
+import {
+  MAX_PAGE_HEIGHT,
+  maxPageHeight,
+  paginate,
+  lineStackCrop,
+  lineStackItemHeight,
+  coverRect,
+  collageLayout,
+} from './engine-math.js';
+
 export const LINESTACK_DEFAULTS = {
   outputWidth: 1080,
   enableKeyframeGap: false,
@@ -37,7 +47,7 @@ export const LINESTACK_DEFAULTS = {
 };
 
 export const MAX_IMAGES = 30;
-export const MAX_PAGE_HEIGHT = { 720: 18000, 1080: 12000 };
+export { MAX_PAGE_HEIGHT };
 
 // Load a File/Blob/HTMLImageElement into an ImageBitmap-like source.
 const _bitmapCache = new Map(); // source (string) -> decoded bitmap/image
@@ -81,24 +91,6 @@ function bitmapSize(b) {
   return { w: b.width || b.naturalWidth, h: b.height || b.naturalHeight };
 }
 
-// Split a flat list of measured items into pages under MAX_PAGE_HEIGHT.
-function paginate(items, maxHeight) {
-  const pages = [];
-  let cur = [];
-  let curH = 0;
-  for (const it of items) {
-    if (cur.length > 0 && curH + it.height > maxHeight) {
-      pages.push({ items: cur, height: curH });
-      cur = [];
-      curH = 0;
-    }
-    curH += it.height;
-    cur.push(it);
-  }
-  if (cur.length > 0) pages.push({ items: cur, height: curH });
-  return pages;
-}
-
 function makeCanvas(w, h) {
   if (typeof OffscreenCanvas !== "undefined") return new OffscreenCanvas(w, h);
   const c = document.createElement("canvas");
@@ -134,7 +126,7 @@ async function canvasToBlob(canvas, type, quality) {
  */
 export async function renderLineStack(images, cfg = {}, onProgress = () => {}) {
   const c = { ...LINESTACK_DEFAULTS, ...cfg };
-  const maxPage = MAX_PAGE_HEIGHT[c.outputWidth] || MAX_PAGE_HEIGHT[720];
+  const maxPage = maxPageHeight(c.outputWidth);
 
   // Measure
   const measured = [];
@@ -143,27 +135,8 @@ export async function renderLineStack(images, cfg = {}, onProgress = () => {}) {
     const b = await loadBitmap(images[i].source);
     const { w, h } = bitmapSize(b);
     const isKeyframe = !!images[i].isKeyframe;
-    // Two-direction crop: cropTop removes from top, cropBottom removes from bottom.
-    // Legacy cropRatio (single value) maps to cropTop = 1 - ratio, cropBottom = 0.
-    let cropTop, cropBottom;
-    if (typeof images[i].cropTop === 'number' || typeof images[i].cropBottom === 'number') {
-      cropTop = typeof images[i].cropTop === 'number' ? images[i].cropTop : (1 - c.bottomKeepRatio);
-      cropBottom = typeof images[i].cropBottom === 'number' ? images[i].cropBottom : 0;
-    } else if (typeof images[i].cropRatio === 'number') {
-      cropTop = 1 - images[i].cropRatio;
-      cropBottom = 0;
-    } else {
-      cropTop = 1 - c.bottomKeepRatio;
-      cropBottom = 0;
-    }
-    // Clamp so the kept region is at least 5% of the frame
-    const keptRatio = Math.max(0.05, 1 - cropTop - cropBottom);
-    cropTop = Math.max(0, Math.min(1 - 0.05, cropTop));
-    cropBottom = Math.max(0, Math.min(1 - cropTop - 0.05, cropBottom));
-    
-    const scale = c.outputWidth / w;
-    const keptH = isKeyframe ? h : Math.round(h * keptRatio);
-    const drawH = Math.round(keptH * scale);
+    const { cropTop, cropBottom, keptRatio } = lineStackCrop(images[i], c.bottomKeepRatio);
+    const drawH = lineStackItemHeight(w, h, isKeyframe, keptRatio, c.outputWidth);
     measured.push({
       bitmap: b, natW: w, natH: h, height: drawH, isKeyframe,
       cropTop, cropBottom, keptRatio,
@@ -233,31 +206,16 @@ function roundRect(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
-// cover-fit source into cell, with an optional per-image view transform.
-// view = { zoom >= 1, offsetX in -1..1, offsetY in -1..1 } where the offsets
-// pan the image within the extra (overflow) space the cover-fit produces.
+// cover-fit source into cell, with an optional per-image view transform
+// (see coverRect in engine-math.js).
 function drawCover(ctx, b, natW, natH, x, y, w, h, r, view) {
   ctx.save();
   ctx.beginPath();
   roundRect(ctx, x, y, w, h, r);
   ctx.clip();
-  const zoom = Math.max(1, view?.zoom || 1);
-  const scale = Math.max(w / natW, h / natH) * zoom;
-  const dw = natW * scale;
-  const dh = natH * scale;
-  // Free room to pan (>= 0). offset -1 pins to left/top, +1 to right/bottom.
-  const slackX = Math.max(0, dw - w);
-  const slackY = Math.max(0, dh - h);
-  const ox = clampNum(view?.offsetX ?? 0, -1, 1);
-  const oy = clampNum(view?.offsetY ?? 0, -1, 1);
-  const drawX = x + (w - dw) / 2 + (ox * slackX) / 2;
-  const drawY = y + (h - dh) / 2 + (oy * slackY) / 2;
-  ctx.drawImage(b, drawX, drawY, dw, dh);
+  const draw = coverRect(natW, natH, x, y, w, h, view);
+  ctx.drawImage(b, draw.x, draw.y, draw.w, draw.h);
   ctx.restore();
-}
-
-function clampNum(v, min, max) {
-  return Math.min(max, Math.max(min, Number.isFinite(v) ? v : 0));
 }
 
 // Wrap a single string into lines that fit within maxWidth, using the current
@@ -328,68 +286,9 @@ export async function renderCollage(images, cfg = {}, onProgress = () => {}) {
   }
   if (measured.length === 0) return null;
 
-  const cols = Math.max(1, c.columns);
   const W = c.outputWidth;
-  const gap = c.gap;
-  const cellW = (W - gap * (cols + 1)) / cols;
-
-  let canvasH = 0;
-  let layout = [];
-
-  if (c.layout === "masonry") {
-    // Flexible mosaic: each block can span multiple columns (block.colSpan) and
-    // scale its height (block.heightScale). Blocks are greedily packed into the
-    // position that keeps columns as level as possible.
-    const colBottoms = new Array(cols).fill(gap);
-    layout = measured.map((m) => {
-      const span = Math.max(1, Math.min(cols, Math.round(m.block?.colSpan || 1)));
-      const hScale = Math.max(0.35, Math.min(3, m.block?.heightScale || 1));
-      // Choose the start column (0..cols-span) with the lowest max bottom.
-      let best = 0;
-      let bestTop = Infinity;
-      for (let s = 0; s <= cols - span; s++) {
-        let top = 0;
-        for (let k = 0; k < span; k++) top = Math.max(top, colBottoms[s + k]);
-        if (top < bestTop - 0.5) { bestTop = top; best = s; }
-      }
-      const w = span * cellW + (span - 1) * gap;
-      const x = gap + best * (cellW + gap);
-      const y = bestTop;
-      // Base height follows the image aspect at this width, then user scale.
-      const baseH = (w * m.natH) / m.natW;
-      const h = baseH * hScale;
-      for (let k = 0; k < span; k++) colBottoms[best + k] = y + h + gap;
-      return { m, x, y, w, h };
-    });
-    canvasH = Math.max(...colBottoms);
-  } else if (c.layout === "strip") {
-    // single vertical column, cover-fit to a fixed aspect
-    const cellH = cellW / c.cellAspect;
-    layout = measured.map((m, i) => ({
-      m,
-      x: gap,
-      y: gap + i * (cellH + gap),
-      w: W - gap * 2,
-      h: cellH,
-    }));
-    canvasH = gap + measured.length * (cellH + gap);
-  } else {
-    // uniform grid, cover-fit to cellAspect
-    const cellH = cellW / c.cellAspect;
-    const rows = Math.ceil(measured.length / cols);
-    layout = measured.map((m, i) => {
-      const r = Math.floor(i / cols);
-      const col = i % cols;
-      return {
-        m,
-        x: gap + col * (cellW + gap),
-        y: gap + r * (cellH + gap),
-        w: cellW,
-        h: cellH,
-      };
-    });
-    canvasH = gap + rows * (cellH + gap);
-  }
+  const { cells, height: canvasH } = collageLayout(measured, c);
+  const layout = cells.map((cell, i) => ({ m: measured[i], ...cell }));
 
   const canvas = makeCanvas(W, Math.round(canvasH));
   const ctx = canvas.getContext("2d");

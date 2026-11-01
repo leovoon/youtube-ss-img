@@ -4,7 +4,8 @@
 // functions on `element.lineStack`. Module evaluation waits for that (top-level
 // await), so every export is a plain synchronous function once imported.
 // Needs a DOM (`document`), so it runs in extension pages, not in Node.
-// Exports mirror extension/core.js (same names and signatures).
+// Exports mirror extension/core.js and extension/engine-math.js (same names
+// and signatures).
 import lean from '../lean/Main.lean?lasm';
 
 const host = document.createElement('div');
@@ -27,6 +28,20 @@ export const isDuplicateAutoCapture = exported.isDuplicateAutoCapture;
 export function reorderByInsertion(items, fromIndex, insertionIndex) {
   const order = exported.reorderIndices(items.length, fromIndex, insertionIndex);
   return order === null ? items : order.map((k) => items[k]);
+}
+
+export const maxPageHeight = exported.maxPageHeight;
+export const lineStackCrop = exported.lineStackCrop;
+export const lineStackItemHeight = exported.lineStackItemHeight;
+export const clampNum = exported.clampNum;
+export const coverRect = exported.coverRect;
+export const collageLayout = exported.collageLayout;
+
+// Lean paginates the indices of the heights; mapping them back here keeps
+// the caller's item objects.
+export function paginate(items, maxHeight) {
+  return exported.paginatePages(items.map((it) => it.height), maxHeight)
+    .map((page) => ({ items: page.indices.map((k) => items[k]), height: page.height }));
 }
 
 export function latestCaptureFrame(frames) {

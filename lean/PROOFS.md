@@ -5,15 +5,20 @@ Checked by `npm run proofs` (builds `LineStack` with Lasm's Lean 4.35.0, then
 `Classical.choice`, `Quot.sound`). Numeric theorems are stated at `Int`
 (`clamp`) or `Rat` (everything else); the runtime uses the same definitions
 at `Float` (see [TRUSTED.md](TRUSTED.md)). That the Lean port returns what
-`extension/core.js` returns is tested, not proved:
-`lean/test/core-differential.mjs` (part of `npm run test:lean-artifact`)
-compares the built artifact with `core.js` on seeded random inputs.
+`extension/core.js` and `extension/engine-math.js` return is tested, not
+proved: `lean/test/core-differential.mjs` and
+`lean/test/engine-differential.mjs` (part of `npm run test:lean-artifact`)
+compare the built artifact with the JS on seeded random inputs.
 
 Helper lemmas (`mismatches_*`, `collapseSpaces_idem`, `normalizeChars_idem`,
 `cons_eraseIdx_perm`, `reorderByInsertion_of_moves`/`_of_not_moves`,
 `reorderTarget_bounds`, `ceil_rat`, `edgeFraction_bounds`,
 `foldl_keep_or_take`, `ranksAhead_*`, `foldl_ranksAhead_playing`,
-`isDuplicateAutoCapture_of_not_captionsMatch`, `isJsSpace_space`) are not
+`isDuplicateAutoCapture_of_not_captionsMatch`, `isJsSpace_space`;
+engine: `paginateFrom_*`, `div_nonneg'`, `round_*`, `cover_dim`, `pan`,
+`slot_*`, `one_le_cols`, `cols_pos`, `cols_stride`, `CollageFits.cellW`/`.cellH`,
+`foldl_*`, `le_listMax`, `listMax_le`, `getD_mem`, `spanTop_ge`,
+`masonrySpan_bounds`, `masonryPlace_spec`, `masonryCells_length`) are not
 listed.
 
 | Theorem (`LineStack.Proofs.*`) | Plain English |
@@ -73,3 +78,51 @@ listed.
 | `isDuplicateAutoCapture_mono` | Raising the threshold never turns a duplicate into a non-duplicate. |
 | `captionsMatch_self` | A caption always matches itself. |
 | `isDuplicateAutoCapture_self` | The same capture (with a non-empty hash) twice is a duplicate at any threshold ≥ 0. |
+
+## Engine math (`LineStack/Proofs/Engine.lean`, port of `extension/engine-math.js`)
+
+Collage theorems assume `CollageFits c`: `gap ≥ 0`, room for the gaps
+(`gap · (cols + 1) ≤ outputWidth`, i.e. `cellW ≥ 0`) and `cellAspect > 0`;
+masonry also assumes `ItemFits` items (`natW > 0`, `natH ≥ 0`). "Inside the
+canvas" (`InsideCanvas`) means a gap from every edge: `gap ≤ x`,
+`x + w + gap ≤ outputWidth`, `gap ≤ y`, `y + h + gap ≤ height`.
+
+| Theorem (`LineStack.Proofs.*`) | Plain English |
+| --- | --- |
+| **paginate** | |
+| `paginate_items` | Concatenating the pages gives back the input items, in order (none lost, duplicated or reordered). |
+| `paginate_good` | Every page is non-empty, its height is the sum of its items' heights, and a page with two or more items is at most `maxHeight` high (only a single over-tall item may exceed it). |
+| **maxPageHeight** | |
+| `maxPageHeight_1080` / `_720` | Width 1080 → 12000, width 720 → 18000. |
+| `maxPageHeight_cases` | Every width gets 18000 or 12000 (unknown widths fall back to 720's). |
+| **clampNum** | |
+| `clamp_mem_rat` | If `min ≤ max`, the result is in `[min, max]` (`clampNum` first maps non-finite input to 0 at the JS boundary). |
+| `clamp_id_rat` | A value already in `[min, max]` is returned unchanged. |
+| **lineStackCrop** | |
+| `clampCrop_bounds` / `lineStackCrop_bounds` | For any requested crops: `0 ≤ cropTop ≤ 0.95`, `0 ≤ cropBottom`, `cropTop + cropBottom ≤ 0.95`, `keptRatio ≥ 0.05`. |
+| `clampCrop_exact` | Requested crops with `top, bottom ≥ 0` and `top + bottom ≤ 0.95` are kept as is, and `keptRatio = 1 − top − bottom`. |
+| `clampCrop_partition` | For non-negative requested crops, `cropTop + keptRatio + cropBottom = 1`: the kept band ends exactly at the bottom crop. |
+| `requestedCrop_nonneg` | The requested crops are non-negative unless an image's `cropTop`/`cropBottom` is negative, its legacy `cropRatio` exceeds 1, or `bottomKeepRatio` exceeds 1. |
+| `lineStackCrop_negative_overflow` | **Flagged JS behavior (kept):** `keptRatio` is computed from the unclamped crops, so `{cropTop: −0.5, cropBottom: 0}` gives `cropTop = 0` but `keptRatio = 1.5` — the source band `[cropTop, cropTop + keptRatio]` runs past the image bottom. Pinned in `extension/engine-math.test.js`. |
+| **lineStackItemHeight** | |
+| `lineStackItemHeight_spec` | With `natW > 0` and non-negative `natH`, `keptRatio`, `outputWidth`: the height is a whole, non-negative number of pixels. |
+| `lineStackItemHeight_keyframe` | A keyframe keeps the whole frame: `round(natH · outputWidth / natW)`. |
+| **coverRect** | |
+| `coverRect_covers` | With positive source size and a non-negative cell, the drawn rect covers the whole cell for any zoom and offsets (pans never expose an edge). |
+| `coverRect_aspect` | The drawn rect keeps the source aspect ratio. |
+| **collageLayout** | |
+| `collageLayout_length` | One cell per item, for every layout. |
+| `collageLayout_inside` | Every cell (grid, strip, masonry) lies inside the canvas. |
+| `collageLayout_disjoint` | Grid and strip cells never overlap. Masonry non-overlap is **not** proved; a random-layout test in `extension/engine-math.test.js` checks it (and containment) at `Float`. |
+| `gridCell_inside` / `stripCell_inside` | Per-cell versions of `collageLayout_inside`. |
+| `gridCell_disjoint` / `stripCell_disjoint` | Distinct grid (strip) cells do not overlap. |
+| `masonryChoice_some` | The masonry search always picks a start column with `best + span ≤ cols`, and `bestTop` is that span's bottom — never the `Infinity` initial value. |
+| `masonryCells_inside` | Masonry placement keeps one bottom per column (all ≥ gap), bottoms only grow, and every block lies inside the canvas. |
+
+Observed while porting (behavior unchanged, not bugs the proofs rule out):
+
+- `strip` cells are `outputWidth − 2·gap` wide but `cellW / cellAspect` high,
+  where `cellW` is the *grid* column width from `columns`; so a strip's cell
+  aspect is `cellAspect` only when `columns` is 1.
+- Collage containment needs `gap · (cols + 1) ≤ outputWidth`; a larger gap
+  gives negative cell widths in the JS too.
