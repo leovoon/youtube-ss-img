@@ -381,6 +381,26 @@ function stepZoom(dir) {
 // ---------------------------------------------------------------------------
 // Export mode switch
 // ---------------------------------------------------------------------------
+function updateFooterScrollFade() {
+  const dock = document.querySelector('.footer-dock');
+  if (!dock) return;
+  const scroller = exportMode === 'linestack' && previewView !== 'final'
+    ? els.outputStrip
+    : els.previewContainer;
+  if (!scroller || !frames.length) {
+    dock.classList.add('is-at-bottom');
+    return;
+  }
+  const atBottom =
+    scroller.scrollHeight <= scroller.clientHeight + 2 ||
+    scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2;
+  dock.classList.toggle('is-at-bottom', atBottom);
+}
+
+els.outputStrip.addEventListener('scroll', updateFooterScrollFade, { passive: true });
+els.previewContainer.addEventListener('scroll', updateFooterScrollFade, { passive: true });
+window.addEventListener('resize', updateFooterScrollFade, { passive: true });
+
 function syncViewVisibility() {
   const hasItems = frames.length > 0;
   if (els.viewSwitch) els.viewSwitch.hidden = exportMode !== 'linestack' || !hasItems;
@@ -420,6 +440,7 @@ function setExportMode(mode) {
   syncViewVisibility();
   syncBlockEditor();
   scheduleExport();
+  requestAnimationFrame(updateFooterScrollFade);
 }
 
 function setPreviewView(view) {
@@ -1721,7 +1742,7 @@ function formatByteSize(bytes) {
 }
 
 function exportMimeType() {
-  return els.exportFormat?.value || 'image/jpeg';
+  return els.exportFormat?.value || 'image/png';
 }
 
 function exportExt(mime) {
@@ -1928,6 +1949,7 @@ function buildBlockOverlay() {
       const cue = dragging && dragCueText ? `<span class="block-box__cue">${dragCueText}</span>` : '';
       return `<div class="block-box ${sel ? 'selected' : ''} ${dragging ? 'dragging' : ''}" data-index="${cell.index}" style="left:${left}%;top:${top}%;width:${w}%;height:${h}%">
         <span class="block-box__grip" title="Drag to reorder">⠿ #${pos}</span>
+        <button type="button" class="block-box__edit" data-action="edit-block" title="Edit block">Edit</button>
         ${cue}
         ${handles}
       </div>`;
@@ -1938,14 +1960,25 @@ function buildBlockOverlay() {
 // Block overlay pointer events (collage drag)
 els.previewContainer.addEventListener('pointerdown', (ev) => {
   if (exportMode !== 'collage') return;
-  const grip = ev.target.closest('.block-box__grip');
-  const edge = ev.target.closest('.bh');
+  const editBtn = ev.target.closest('[data-action="edit-block"]');
   const box = ev.target.closest('.block-box');
   if (!box) return;
-  
   const index = Number(box.dataset.index);
   const f = frames[index];
   if (!f) return;
+
+  if (editBtn) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    selectedId = f.id;
+    setBlockEditorCollapsed(false);
+    syncBlockEditor();
+    buildBlockOverlay();
+    return;
+  }
+
+  const grip = ev.target.closest('.block-box__grip');
+  const edge = ev.target.closest('.bh');
   
   selectedId = f.id;
   syncBlockEditor();
