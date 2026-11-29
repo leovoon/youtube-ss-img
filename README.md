@@ -13,17 +13,14 @@ Everything runs locally in the browser — no uploads. Plain JS, bundled with
 
 ## Features
 
-- Capture the current YouTube frame with rendered closed captions
-- Auto-capture on a configurable interval (0.5s–60s) from the side panel
-- Keyboard capture: `Ctrl+Shift+G` / `Cmd+Shift+G`
-- Automatic frame classification: caption-visible frames become subtitle bands,
-  caption-less frames become keyframes (override per-frame in the queue)
-- Drag-and-drop reordering, per-frame type toggle, delete
-- LineStack export with adjustable **subtitle crop** ratio, output width,
-  optional gap-before-keyframes, watermark, and JPEG quality
-- Collage export (grid / masonry / strip) with columns, gap, background,
-  corner radius
-- Frame cap of 200; local-only storage via `chrome.storage.local`
+- Capture the current YouTube frame with rendered closed captions via the side panel, `Ctrl+Shift+G` / `Cmd+Shift+G`, or the in-player YouTube button (with an inline Shadow-DOM Undo toast)
+- **On-caption auto-capture** (`MutationObserver` with settle debounce) or configurable interval capture (`0.5s–60s`) with duplicate-frame skipping
+- Drag-and-drop reordering, per-frame type toggle (`Scene` / `Sub`), direct top/bottom edge drag-cropping on both `Scene` and `Sub` frames, `1L` / `2L` / `Wide` / `Reset` presets, and 30-step Undo/Redo + keyboard shortcuts
+- Batch selection (`Shift+Click`, `Cmd/Ctrl+Click`, `Cmd/Ctrl+A`) for bulk edits and inline **Scene Dividers** (`Line`, `Gap`, `Chapter`)
+- **Edit** and **Final** paginated live previews with cinema-journal presets (`Seamless`, `Darkroom`, `Warm Paper`, `Film Strip`), margins, gaps, rounded corners, video title/timestamp headers, footers, and customizable watermarks
+- Export to **JPG**, **PNG**, or **WebP**, plus one-click **Copy to Clipboard** (PNG)
+- Collage export (grid / masonry / strip) with columns, gap, background, and corner radius
+- Local-only **IndexedDB** storage (`linestack-studio-db`) with automatic migration from legacy `chrome.storage.local`, **Saved Stacks** library/history drawer, and smart video-switch prompt (500-frame soft warning, no 200-frame hard cap)
 
 ## How the LineStack logic works
 
@@ -119,9 +116,19 @@ flowchart TD
     C -->|dataURL + caption text + time| STORE["store.js"]
     SP --> STORE
     B --> STORE
-    STORE --> LS["chrome.storage.local frames[]"]
+    STORE --> LS["IndexedDB (linestack-studio-db) + chrome.storage.local"]
     SP --> ENG["engine.js (LineStack + collage)"]
 ```
+
+## Changelog
+
+### 0.9.0
+- **In-player capture & Undo toast:** Native YouTube player button (watch & Shorts) and Shadow-DOM toast with 4.5s inline Undo for player clicks and `Ctrl/Cmd+Shift+G` hotkeys.
+- **Event-driven caption auto-capture:** `On caption` mode using a debounced `MutationObserver` with ad/paused/blank-gap filtering, plus `Every Xs` interval fallback.
+- **Crop & queue ergonomics:** Direct vertical drag-cropping on both `Scene` and `Sub` frames, `1L`/`2L`/`Wide`/`Reset` presets, 30-step Undo/Redo, keyboard navigation, multi-select batch bar, and `Line`/`Gap`/`Chapter` scene dividers.
+- **Live Final preview & Cinema-Journal styling:** `Edit` | `Final` view switch with page navigation, `Seamless`/`Darkroom`/`Warm Paper`/`Film Strip` presets, margins, gaps, corner radius, title/timestamp headers, footers, and customizable watermarks.
+- **Multi-format export & Clipboard:** JPG / PNG / WebP download options and direct PNG encoding for one-click clipboard copy.
+- **IndexedDB & Saved Stacks:** Migrated frame/blob storage from `chrome.storage.local` to IndexedDB (`linestack-studio-db`), added a searchable Saved Stacks drawer, and added a non-blocking video-switch prompt.
 
 ## Privacy
 

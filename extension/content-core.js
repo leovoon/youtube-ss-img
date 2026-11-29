@@ -28,3 +28,16 @@ export function chooseActiveVideoIndex(candidates) {
     .sort((a, b) => Number(b.playing) - Number(a.playing) || (b.visibleRatio ?? 1) - (a.visibleRatio ?? 1) || a.centerDistance - b.centerDistance);
   return ranked[0]?.index ?? -1;
 }
+
+export function normalizeCaptionText(text) {
+  return String(text ?? '').replace(/\s+/g, ' ').trim();
+}
+
+export function classifyCaptionTransition(prevText, nextText) {
+  const prev = normalizeCaptionText(prevText);
+  const next = normalizeCaptionText(nextText);
+  if (prev === next) return 'unchanged';
+  if (!prev && next) return 'appeared';
+  if (prev && !next) return 'disappeared';
+  return 'changed';
+}

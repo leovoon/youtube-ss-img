@@ -1,4 +1,4 @@
-import { renderLineStack, renderCollage, clearBitmapCache } from '../../engine.js';
+import { renderLineStack, renderCollage, clearBitmapCache, STYLE_PRESETS, formatTimestampRange } from '../../engine.js';
 import { icon as ICON, applyIcons, emptyStateArt } from '../../icons.js';
 import {
   canonicalYouTubeVideoId,
@@ -11,15 +11,28 @@ import {
   isDuplicateAutoCapture,
 } from '../../core.js';
 import {
-  loadFrames,
-  saveFrames as writeFrames,
-  clearFrames,
+  initStore,
+  getActiveStackId,
+  setActiveStackId,
+  listStacks,
+  getStack,
+  createStack,
+  updateStackMeta,
+  deleteStack,
+  duplicateStack,
+  appendCapturedFrame,
+  deleteFrames,
+  saveStackFrames,
+  getFrameBlob,
+  subscribeStoreChanges,
+  readImageFile,
   captureFrame,
-  appendCapture,
-  appendUpload,
+  startCaptionWatch,
+  stopCaptionWatch,
   loadSettings,
   saveSettings,
-  onFramesChanged, MAX_FRAMES,
+  MAX_FRAMES,
+  SOFT_FRAME_WARN,
 } from '../../store.js';
 
 // ---------------------------------------------------------------------------
@@ -67,6 +80,8 @@ let frames = [];
 let autoTimer = null;
 let autoRunning = false;
 let autoVideoId = null;
+let autoWatchTabId = null;
+let autoStats = { kept: 0, skipped: 0 };
 let exportMode = 'linestack';
 let selectedId = null;
 
@@ -87,17 +102,142 @@ let dragCueText = '';
 let frameSaveQueue = Promise.resolve();
 let frameSavesPending = 0;
 
+// Task 1.3: Active keyboard frame + undo/redo history
+let activeFrameId = null;
+const MAX_UNDO = 30;
+const undoStack = [];
+const redoStack = [];
+let undoPillTimer = null;
+
+// Task 2.2: Batch selection
+const selectedIds = new Set();
+let lastClickedId = null;
+
+let stylePreset = 'seamless';
+let styleState = {
+  preset: 'seamless',
+  margin: 0,
+  frameGap: 0,
+  borderRadius: 0,
+  headerEnabled: false,
+  headerTitle: '',
+  showTimestamps: true,
+  footerEnabled: false,
+  watermarkPosition: 'bottom-right',
+  watermarkOpacity: 0.8,
+};
+
+// Task 2.3: Edit vs Final preview
+let previewView = 'edit';
+let renderGeneration = 0;
+let finalPageUrls = [];
+let activePreviewPage = 0;
+
 // Strip drag state
 let stripDragState = null;
 
-function saveFrames(next) {
-  frameSavesPending += 1;
-  const save = frameSaveQueue.then(() => writeFrames(next));
-  frameSaveQueue = save.catch(() => {});
-  return save.finally(() => { frameSavesPending -= 1; });
+// Task 3.2 & 3.3: IndexedDB active stack + blob URL cache + video switch
+let activeStackId = null;
+let activeStackMeta = null;
+const frameUrlMap = new Map(); // blobId -> objectUrl
+let dismissedVideoSwitchFor = null;
+let pendingSwitchFrameId = null;
+
+function revokeUnusedBlobUrls(currentFrames = frames) {
+  const keep = new Set(currentFrames.map((f) => f.blobId).filter(Boolean));
+  for (const [blobId, url] of frameUrlMap.entries()) {
+    if (!keep.has(blobId)) {
+      URL.revokeObjectURL(url);
+      frameUrlMap.delete(blobId);
+    }
+  }
 }
 
-async function updateFrames(next) {
+async function hydrateFrameUrl(f) {
+  if (f.kind === 'divider' || !f.blobId) return f;
+  if (frameUrlMap.has(f.blobId)) {
+    return { ...f, url: frameUrlMap.get(f.blobId) };
+  }
+  const blob = await getFrameBlob(f.blobId);
+  if (!blob) return f;
+  const objUrl = URL.createObjectURL(blob);
+  frameUrlMap.set(f.blobId, objUrl);
+  return { ...f, url: objUrl };
+}
+
+async function hydrateFrames(list) {
+  return Promise.all(list.map(hydrateFrameUrl));
+}
+
+function syncActiveStackTrigger() {
+  if (els.activeStackTitle) {
+    els.activeStackTitle.textContent = activeStackMeta?.title || 'Untitled Stack';
+  }
+  if (els.activeStackCount) {
+    const count = frames.filter((f) => f.kind !== 'divider').length;
+    els.activeStackCount.textContent = String(count);
+  }
+}
+
+function saveFrames(next) {
+  if (!activeStackId) return Promise.resolve();
+  frameSavesPending += 1;
+  const save = frameSaveQueue.then(() => saveStackFrames(activeStackId, next, 'sidepanel'));
+  frameSaveQueue = save.catch(() => {});
+  return save.finally(() => {
+    frameSavesPending -= 1;
+    revokeUnusedBlobUrls(frames);
+    syncActiveStackTrigger();
+  });
+}
+
+function pushUndo(label, prevFrames = frames) {
+  undoStack.push({ label, snapshot: prevFrames.map((f) => ({ ...f })) });
+  if (undoStack.length > MAX_UNDO) undoStack.shift();
+  redoStack.length = 0;
+  showUndoPill(label);
+}
+
+function showUndoPill(label) {
+  if (!els.undoToastBtn) return;
+  clearTimeout(undoPillTimer);
+  els.undoToastBtn.textContent = label ? `Undo ${label}` : 'Undo';
+  els.undoToastBtn.hidden = false;
+  undoPillTimer = setTimeout(() => {
+    if (els.undoToastBtn) els.undoToastBtn.hidden = true;
+  }, 5000);
+}
+
+async function performUndo() {
+  const entry = undoStack.pop();
+  if (!entry) return;
+  redoStack.push({ label: entry.label, snapshot: frames.map((f) => ({ ...f })) });
+  frames = entry.snapshot;
+  if (activeFrameId && !frames.some((f) => f.id === activeFrameId)) {
+    activeFrameId = frames[0]?.id || null;
+  }
+  await saveFrames(frames);
+  renderStrip();
+  syncBlockEditor();
+  scheduleExport();
+  setStatus(`Undid ${entry.label || 'change'}.`, 'ok');
+  if (els.undoToastBtn) els.undoToastBtn.hidden = undoStack.length === 0;
+}
+
+async function performRedo() {
+  const entry = redoStack.pop();
+  if (!entry) return;
+  undoStack.push({ label: entry.label, snapshot: frames.map((f) => ({ ...f })) });
+  frames = entry.snapshot;
+  await saveFrames(frames);
+  renderStrip();
+  syncBlockEditor();
+  scheduleExport();
+  setStatus(`Redid ${entry.label || 'change'}.`, 'ok');
+}
+
+async function updateFrames(next, undoLabel = null) {
+  if (undoLabel) pushUndo(undoLabel, frames);
   frames = next;
   await saveFrames(frames);
   renderStrip();
@@ -116,12 +256,48 @@ const els = {
   emptyState: $('#emptyState'),
   captureBtn: $('#captureBtn'),
   autoBtn: $('#autoBtn'),
+  autoMode: $('#autoMode'),
+  intervalField: $('#intervalField'),
   interval: $('#interval'),
   dedupToggle: $('#dedupToggle'),
   ratio: null, // removed — per-frame crop only
   ratioLabel: null,
   downloadExportBtn: $('#downloadExportBtn'),
+  exportFormat: $('#exportFormat'),
   copyBtn: $('#copyBtn'),
+  undoToastBtn: $('#undoToastBtn'),
+  batchBar: $('#batchBar'),
+  batchCount: $('#batchCount'),
+  viewSwitch: $('#viewSwitch'),
+  pageNav: $('#pageNav'),
+  pagePrevBtn: $('#pagePrevBtn'),
+  pageNextBtn: $('#pageNextBtn'),
+  pageIndicator: $('#pageIndicator'),
+  styleToggleBtn: $('#styleToggleBtn'),
+  styleDrawer: $('#styleDrawer'),
+  presetChips: $('#presetChips'),
+  styleMargin: $('#styleMargin'),
+  styleGap: $('#styleGap'),
+  styleRadius: $('#styleRadius'),
+  styleWatermarkPos: $('#styleWatermarkPos'),
+  styleWatermarkOpacity: $('#styleWatermarkOpacity'),
+  styleHeaderEnabled: $('#styleHeaderEnabled'),
+  styleHeaderTitle: $('#styleHeaderTitle'),
+  styleTimestamps: $('#styleTimestamps'),
+  styleFooterEnabled: $('#styleFooterEnabled'),
+  stacksTriggerBtn: $('#stacksTriggerBtn'),
+  activeStackTitle: $('#activeStackTitle'),
+  activeStackCount: $('#activeStackCount'),
+  stacksDrawer: $('#stacksDrawer'),
+  newStackBtn: $('#newStackBtn'),
+  closeStacksBtn: $('#closeStacksBtn'),
+  stacksSearch: $('#stacksSearch'),
+  stacksList: $('#stacksList'),
+  storageEstimate: $('#storageEstimate'),
+  videoSwitchBanner: $('#videoSwitchBanner'),
+  videoSwitchText: $('#videoSwitchText'),
+  videoSwitchKeepBtn: $('#videoSwitchKeepBtn'),
+  videoSwitchNewBtn: $('#videoSwitchNewBtn'),
   shareXBtn: $('#shareXBtn'),
   shareFbBtn: $('#shareFbBtn'),
   shareBtn: $('#shareBtn'),
@@ -205,6 +381,26 @@ function stepZoom(dir) {
 // ---------------------------------------------------------------------------
 // Export mode switch
 // ---------------------------------------------------------------------------
+function syncViewVisibility() {
+  const hasItems = frames.length > 0;
+  if (els.viewSwitch) els.viewSwitch.hidden = exportMode !== 'linestack' || !hasItems;
+  if (els.pageNav) {
+    els.pageNav.hidden = exportMode !== 'linestack' || previewView !== 'final' || finalPageUrls.length <= 1;
+  }
+  if (exportMode === 'linestack') {
+    const showFinal = previewView === 'final' && hasItems;
+    els.outputStrip.classList.toggle('active', !showFinal && hasItems);
+    els.previewContainer.hidden = !showFinal;
+    const blockOverlay = document.getElementById('blockOverlay');
+    if (blockOverlay) blockOverlay.hidden = showFinal;
+  } else {
+    els.outputStrip.classList.remove('active');
+    els.previewContainer.hidden = !hasItems;
+    const blockOverlay = document.getElementById('blockOverlay');
+    if (blockOverlay) blockOverlay.hidden = false;
+  }
+}
+
 function setExportMode(mode) {
   exportMode = mode;
   $$('.mode-switch__btn').forEach((b) => {
@@ -213,22 +409,54 @@ function setExportMode(mode) {
     b.setAttribute('aria-selected', String(isActive));
   });
   $$('[data-settings]').forEach((p) => { p.hidden = p.dataset.settings !== mode; });
-  
-  // Show/hide appropriate preview containers
+
   if (mode === 'linestack') {
-    els.outputStrip.classList.add('active');
-    els.previewContainer.hidden = true;
     els.downloadExportBtn.innerHTML = `${ICON('download')}<span class="btxt">Download LineStack</span>`;
     renderStrip();
   } else {
-    els.outputStrip.classList.remove('active');
-    els.previewContainer.hidden = false;
     els.downloadExportBtn.innerHTML = `${ICON('download')}<span class="btxt">Download Collage</span>`;
   }
-  
+
+  syncViewVisibility();
   syncBlockEditor();
   scheduleExport();
 }
+
+function setPreviewView(view) {
+  previewView = view === 'final' ? 'final' : 'edit';
+  if (els.viewSwitch) {
+    for (const btn of els.viewSwitch.querySelectorAll('[data-view]')) {
+      const isActive = btn.dataset.view === previewView;
+      btn.classList.toggle('active', isActive);
+      btn.setAttribute('aria-selected', String(isActive));
+    }
+  }
+  syncViewVisibility();
+  scheduleExport();
+}
+
+if (els.viewSwitch) {
+  els.viewSwitch.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('[data-view]');
+    if (!btn) return;
+    setPreviewView(btn.dataset.view);
+  });
+}
+
+function showPreviewPage(pageIdx) {
+  if (!finalPageUrls.length) return;
+  activePreviewPage = Math.max(0, Math.min(finalPageUrls.length - 1, pageIdx));
+  const img = document.getElementById('previewImg');
+  if (img) img.src = finalPageUrls[activePreviewPage];
+  if (els.pageIndicator) {
+    els.pageIndicator.textContent = `${activePreviewPage + 1} / ${finalPageUrls.length}`;
+  }
+  if (els.pagePrevBtn) els.pagePrevBtn.disabled = activePreviewPage === 0;
+  if (els.pageNextBtn) els.pageNextBtn.disabled = activePreviewPage >= finalPageUrls.length - 1;
+}
+
+if (els.pagePrevBtn) els.pagePrevBtn.addEventListener('click', () => showPreviewPage(activePreviewPage - 1));
+if (els.pageNextBtn) els.pageNextBtn.addEventListener('click', () => showPreviewPage(activePreviewPage + 1));
 
 $$('.mode-switch__btn').forEach((btn) => {
   btn.addEventListener('click', () => setExportMode(btn.dataset.mode));
@@ -246,9 +474,20 @@ function getDefaultCrop(type) {
   return { top, bottom };
 }
 
+function syncBatchBar() {
+  for (const id of [...selectedIds]) {
+    if (!frames.some((f) => f.id === id)) selectedIds.delete(id);
+  }
+  if (!els.batchBar) return;
+  const count = selectedIds.size;
+  els.batchBar.hidden = count === 0 || exportMode !== 'linestack';
+  if (els.batchCount) els.batchCount.textContent = `${count} selected`;
+}
+
 function renderStrip() {
   if (els.countLabel) els.countLabel.textContent = `${frames.length} / ${MAX_FRAMES}`;
-  
+  syncBatchBar();
+
   if (!frames.length) {
     els.outputStrip.innerHTML = '';
     els.outputStrip.classList.remove('active');
@@ -259,15 +498,12 @@ function renderStrip() {
       <p class="empty-state__hint">Press Capture or Auto to start building your strip.</p>
       <p class="empty-state__hint">Enable YouTube captions for subtitle bands.</p>
     </div>`;
+    syncViewVisibility();
     return;
   }
-  
+
   els.emptyState.hidden = true;
-  // The strip is the LineStack editing surface only. renderStrip() runs on
-  // every frame mutation regardless of mode (reorder, caption, delete,
-  // capture, storage echo), so it must not undo the hide that
-  // setExportMode('collage') applied or the strip leaks under the collage.
-  els.outputStrip.classList.toggle('active', exportMode === 'linestack');
+  syncViewVisibility();
   
   const watermark = $('#stackWatermark').value.trim();
 
@@ -283,6 +519,7 @@ function renderStrip() {
     inner.id = 'stripInner';
     els.outputStrip.appendChild(inner);
   }
+  applyStripStyleTokens(inner);
 
   const existing = new Map();
   for (const el of inner.children) {
@@ -345,7 +582,28 @@ function applyCropGeometry(cropView, f, cropTop, cropBottom) {
   }
 }
 
+const CROP_PRESETS = {
+  '1-line': { top: 0.86, bottom: 0, label: '1L' },
+  '2-line': { top: 0.78, bottom: 0, label: '2L' },
+  'wide': { top: 0.68, bottom: 0, label: 'Wide' },
+};
+
 function createStripFrame(f) {
+  if (f.kind === 'divider') {
+    const el = document.createElement('div');
+    el.className = 'strip-frame strip-divider';
+    el.dataset.id = f.id;
+    el.dataset.kind = 'divider';
+    el.innerHTML = `
+      <input type="checkbox" class="strip-frame__select" data-select-id="${f.id}" aria-label="Select divider">
+      <span class="strip-frame__grip" data-grip="0">⠿</span>
+      <span class="strip-divider__rule"></span>
+      <input type="text" class="strip-divider__input" data-divider-label="${f.id}" placeholder="Scene divider label…">
+      <button type="button" class="strip-divider__style" data-action="cycle-divider-style" title="Cycle divider style">Line</button>
+      <button type="button" class="strip-act strip-act--danger" data-action="skip" title="Remove divider">${ICON('remove', 10)}</button>
+    `;
+    return el;
+  }
   const el = document.createElement('div');
   el.className = 'strip-frame';
   el.dataset.id = f.id;
@@ -357,14 +615,46 @@ function createStripFrame(f) {
   cropView.appendChild(img);
   const overlay = document.createElement('div');
   overlay.className = 'strip-frame__overlay';
-  el.append(cropView, overlay);
+  const topHandle = document.createElement('div');
+  topHandle.className = 'crop-drag-handle crop-drag-handle--top';
+  topHandle.dataset.cropDrag = 'top';
+  topHandle.title = 'Drag to adjust top crop';
+  const botHandle = document.createElement('div');
+  botHandle.className = 'crop-drag-handle crop-drag-handle--bottom';
+  botHandle.dataset.cropDrag = 'bottom';
+  botHandle.title = 'Drag to adjust bottom crop';
+  el.append(cropView, overlay, topHandle, botHandle);
   return el;
 }
 
+function dividerStyleLabel(style) {
+  if (style === 'gap') return 'Gap';
+  if (style === 'chapter') return 'Chapter';
+  return 'Line';
+}
+
 function updateStripFrame(el, f, i, watermark) {
+  if (f.kind === 'divider') {
+    el.dataset.index = String(i);
+    el.dataset.kind = 'divider';
+    el.classList.toggle('is-active', f.id === activeFrameId);
+    el.classList.toggle('is-selected', selectedIds.has(f.id));
+    const cb = el.querySelector('.strip-frame__select');
+    if (cb) cb.checked = selectedIds.has(f.id);
+    const grip = el.querySelector('.strip-frame__grip');
+    if (grip) grip.dataset.grip = String(i);
+    const input = el.querySelector('.strip-divider__input');
+    if (input && document.activeElement !== input) input.value = f.dividerLabel || '';
+    const styleBtn = el.querySelector('.strip-divider__style');
+    if (styleBtn) styleBtn.textContent = dividerStyleLabel(f.dividerStyle);
+    return;
+  }
+
   const { cropTop, cropBottom } = effectiveCrop(f);
   el.dataset.index = String(i);
   el.dataset.type = f.type;
+  el.classList.toggle('is-active', f.id === activeFrameId);
+  el.classList.toggle('is-selected', selectedIds.has(f.id));
 
   const cropView = el.querySelector('.strip-frame__crop-view');
   const img = cropView.querySelector('img');
@@ -399,6 +689,7 @@ function frameOverlayMarkup(f, i, cropTop, cropBottom) {
   const timeStr = formatTime(f.time);
   const caption = f.captionText ? escapeHtml(f.captionText) : '';
   return `<div class="strip-frame__top">
+          <input type="checkbox" class="strip-frame__select" data-select-id="${f.id}" ${selectedIds.has(f.id) ? 'checked' : ''} aria-label="Select frame #${pos}">
           <span class="strip-frame__grip" data-grip="${i}">⠿</span>
           <span class="strip-frame__pos">#${pos}</span>
           ${timeStr && f.videoId ? `<span class="strip-frame__pos strip-frame__time-link" data-action="seek-time" data-video-id="${f.videoId}" data-time="${f.time}" role="button" tabindex="0" title="Jump to ${timeStr}">${timeStr}</span>` : (timeStr ? `<span class="strip-frame__pos">${timeStr}</span>` : '')}
@@ -416,6 +707,9 @@ function frameOverlayMarkup(f, i, cropTop, cropBottom) {
             <span class="crop-row__val" data-crop-val="bottom">${bottomPct}%</span>
             <button class="crop-btn" data-crop-step="bottom" data-step="1">+</button>
           </span>
+          ${f.type === 'subtitle'
+            ? `<span class="crop-presets">${Object.entries(CROP_PRESETS).map(([key, p]) => `<button class="crop-preset-btn${f.cropPreset === key ? ' is-active' : ''}" data-crop-preset="${key}" title="Crop preset: ${p.label}">${p.label}</button>`).join('')}<button class="crop-preset-btn" data-crop-preset="default" title="Reset crop">Reset</button></span>`
+            : (topPct > 0 || bottomPct > 0 ? `<span class="crop-presets"><button class="crop-preset-btn" data-crop-preset="default" title="Reset crop">Reset</button></span>` : '')}
           <button class="strip-act" data-action="move-up" title="Move up" ${i === 0 ? 'disabled' : ''}>${ICON('arrow-up', 10)}</button>
           <button class="strip-act" data-action="move-down" title="Move down" ${i === frames.length - 1 ? 'disabled' : ''}>${ICON('arrow-down', 10)}</button>
           <button class="strip-act" data-action="jump-top" title="Jump to top" ${i === 0 ? 'disabled' : ''}>${ICON('jump-top', 10)}</button>
@@ -439,7 +733,174 @@ els.outputStrip.addEventListener('keydown', (ev) => {
   }
 });
 
+function setActiveFrame(id) {
+  if (activeFrameId === id) return;
+  activeFrameId = id;
+  for (const el of els.outputStrip.querySelectorAll('.strip-frame')) {
+    el.classList.toggle('is-active', el.dataset.id === activeFrameId);
+  }
+}
+
+function toggleSelection(id, { shiftKey = false } = {}) {
+  if (shiftKey && lastClickedId && lastClickedId !== id) {
+    const a = frames.findIndex((f) => f.id === lastClickedId);
+    const b = frames.findIndex((f) => f.id === id);
+    if (a >= 0 && b >= 0) {
+      const [lo, hi] = a < b ? [a, b] : [b, a];
+      for (let i = lo; i <= hi; i++) selectedIds.add(frames[i].id);
+    }
+  } else {
+    if (selectedIds.has(id)) selectedIds.delete(id);
+    else selectedIds.add(id);
+    lastClickedId = id;
+  }
+  for (const el of els.outputStrip.querySelectorAll('.strip-frame')) {
+    const fid = el.dataset.id;
+    const isSel = selectedIds.has(fid);
+    el.classList.toggle('is-selected', isSel);
+    const cb = el.querySelector('.strip-frame__select');
+    if (cb) cb.checked = isSel;
+  }
+  syncBatchBar();
+}
+
+function makeDivider(label = '') {
+  return {
+    id: crypto.randomUUID ? crypto.randomUUID() : `d-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    kind: 'divider',
+    url: '',
+    width: 0,
+    height: 0,
+    type: 'subtitle',
+    time: null,
+    videoId: null,
+    videoTitle: '',
+    channelName: '',
+    captionText: '',
+    hasBakedCaption: false,
+    captionScale: 1,
+    cropTop: 0,
+    cropBottom: 0,
+    cropPreset: 'default',
+    hash: null,
+    dividerLabel: label,
+    dividerStyle: 'hairline',
+    dividerHeight: 36,
+    capturedAt: Date.now(),
+    view: { zoom: 1, offsetX: 0, offsetY: 0 },
+    block: { colSpan: 1, heightScale: 1 },
+  };
+}
+
+if (els.batchBar) {
+  els.batchBar.addEventListener('click', async (ev) => {
+    const btn = ev.target.closest('[data-batch]');
+    if (!btn) return;
+    const op = btn.dataset.batch;
+    if (op === 'done') {
+      selectedIds.clear();
+      renderStrip();
+      return;
+    }
+    if (!selectedIds.size) return;
+
+    if (op === 'scene' || op === 'subtitle') {
+      const defaults = getDefaultCrop(op === 'scene' ? 'keyframe' : 'subtitle');
+      const newType = op === 'scene' ? 'keyframe' : 'subtitle';
+      const next = frames.map((f) =>
+        selectedIds.has(f.id) && f.kind !== 'divider'
+          ? { ...f, type: newType, cropTop: defaults.top, cropBottom: defaults.bottom, cropPreset: 'default' }
+          : f
+      );
+      await updateFrames(next, `set ${op}`);
+    } else if (op === 'reset-crop') {
+      const next = frames.map((f) => {
+        if (!selectedIds.has(f.id) || f.kind === 'divider') return f;
+        const d = getDefaultCrop(f.type);
+        return { ...f, cropTop: d.top, cropBottom: d.bottom, cropPreset: 'default' };
+      });
+      await updateFrames(next, 'reset crop');
+    } else if (op === 'delete') {
+      const count = selectedIds.size;
+      const next = frames.filter((f) => !selectedIds.has(f.id));
+      selectedIds.clear();
+      await updateFrames(next, `delete ${count}`);
+    } else if (op === 'move-up') {
+      const next = [...frames];
+      for (let i = 1; i < next.length; i++) {
+        if (selectedIds.has(next[i].id) && !selectedIds.has(next[i - 1].id)) {
+          [next[i - 1], next[i]] = [next[i], next[i - 1]];
+        }
+      }
+      await updateFrames(next, 'reorder');
+    } else if (op === 'move-down') {
+      const next = [...frames];
+      for (let i = next.length - 2; i >= 0; i--) {
+        if (selectedIds.has(next[i].id) && !selectedIds.has(next[i + 1].id)) {
+          [next[i], next[i + 1]] = [next[i + 1], next[i]];
+        }
+      }
+      await updateFrames(next, 'reorder');
+    } else if (op === 'add-divider') {
+      const lastSelIdx = frames.reduce((acc, f, i) => (selectedIds.has(f.id) ? i : acc), -1);
+      const insertAt = lastSelIdx >= 0 ? lastSelIdx + 1 : frames.length;
+      const next = [...frames];
+      next.splice(insertAt, 0, makeDivider());
+      selectedIds.clear();
+      await updateFrames(next, 'add divider');
+    }
+  });
+}
+
+els.outputStrip.addEventListener('input', async (ev) => {
+  const divInput = ev.target.closest('[data-divider-label]');
+  if (!divInput) return;
+  const id = divInput.dataset.dividerLabel;
+  frames = frames.map((f) => (f.id === id ? { ...f, dividerLabel: divInput.value } : f));
+  await saveFrames(frames);
+  scheduleExport();
+});
+
 els.outputStrip.addEventListener('click', async (ev) => {
+  const selectBox = ev.target.closest('.strip-frame__select');
+  if (selectBox) {
+    toggleSelection(selectBox.dataset.selectId, { shiftKey: ev.shiftKey });
+    return;
+  }
+
+  const frameEl = ev.target.closest('.strip-frame');
+  if (frameEl && (ev.metaKey || ev.ctrlKey || ev.shiftKey)) {
+    ev.preventDefault();
+    toggleSelection(frameEl.dataset.id, { shiftKey: ev.shiftKey });
+    return;
+  }
+  if (frameEl) setActiveFrame(frameEl.dataset.id);
+
+  const presetBtn = ev.target.closest('[data-crop-preset]');
+  if (presetBtn && frameEl) {
+    const idx = Number(frameEl.dataset.index);
+    const presetKey = presetBtn.dataset.cropPreset;
+    const f = frames[idx];
+    if (!f) return;
+    let cropTop;
+    let cropBottom;
+    if (presetKey === 'default') {
+      const d = getDefaultCrop(f.type);
+      cropTop = d.top;
+      cropBottom = d.bottom;
+    } else if (CROP_PRESETS[presetKey]) {
+      cropTop = CROP_PRESETS[presetKey].top;
+      cropBottom = CROP_PRESETS[presetKey].bottom;
+    }
+    if (typeof cropTop === 'number') {
+      const next = frames.map((x, j) =>
+        j === idx ? { ...x, cropTop, cropBottom, cropPreset: presetKey } : x
+      );
+      await updateFrames(next, 'crop preset');
+    }
+    return;
+  }
+
   const actionEl = ev.target.closest('[data-action]');
   if (!actionEl) return;
   
@@ -448,14 +909,27 @@ els.outputStrip.addEventListener('click', async (ev) => {
   const idx = Number(frame.dataset.index);
   const action = actionEl.dataset.action;
   
+  if (action === 'cycle-divider-style') {
+    const f = frames[idx];
+    if (!f) return;
+    const order = ['hairline', 'gap', 'chapter'];
+    const nextStyle = order[(order.indexOf(f.dividerStyle || 'hairline') + 1) % order.length];
+    const nextHeight = nextStyle === 'chapter' ? 56 : 36;
+    const next = frames.map((x, j) =>
+      j === idx ? { ...x, dividerStyle: nextStyle, dividerHeight: nextHeight } : x
+    );
+    await updateFrames(next, 'divider style');
+    return;
+  }
+
   if (action === 'toggle-type') {
     const f = frames[idx];
     const newType = f.type === 'keyframe' ? 'subtitle' : 'keyframe';
     const defaults = getDefaultCrop(newType);
     const next = frames.map((x, j) =>
-      j === idx ? { ...x, type: newType, cropTop: defaults.top, cropBottom: defaults.bottom } : x
+      j === idx ? { ...x, type: newType, cropTop: defaults.top, cropBottom: defaults.bottom, cropPreset: 'default' } : x
     );
-    await updateFrames(next);
+    await updateFrames(next, 'type');
   } else if (action === 'seek-time') {
     const videoId = actionEl.dataset.videoId;
     const time = Number(actionEl.dataset.time);
@@ -474,19 +948,85 @@ els.outputStrip.addEventListener('click', async (ev) => {
     const copy = { ...frames[idx], id: crypto.randomUUID() };
     const next = [...frames];
     next.splice(idx + 1, 0, copy);
-    await updateFrames(next);
+    await updateFrames(next, 'duplicate');
   } else if (action === 'skip') {
     const next = frames.filter((_, j) => j !== idx);
-    await updateFrames(next);
+    await updateFrames(next, 'delete');
   } else if (action === 'move-up') {
-    if (idx > 0) await updateFrames(move(frames, idx, idx - 1));
+    if (idx > 0) await updateFrames(move(frames, idx, idx - 1), 'reorder');
   } else if (action === 'move-down') {
-    if (idx < frames.length - 1) await updateFrames(move(frames, idx, idx + 1));
+    if (idx < frames.length - 1) await updateFrames(move(frames, idx, idx + 1), 'reorder');
   } else if (action === 'jump-top') {
-    if (idx > 0) await updateFrames(move(frames, idx, 0));
+    if (idx > 0) await updateFrames(move(frames, idx, 0), 'reorder');
   } else if (action === 'jump-bottom') {
-    if (idx < frames.length - 1) await updateFrames(move(frames, idx, frames.length - 1));
+    if (idx < frames.length - 1) await updateFrames(move(frames, idx, frames.length - 1), 'reorder');
   }
+});
+
+// Direct vertical drag-cropping on .crop-drag-handle
+els.outputStrip.addEventListener('pointerdown', (ev) => {
+  const handle = ev.target.closest('[data-crop-drag]');
+  if (!handle) return;
+  const frameEl = handle.closest('.strip-frame');
+  if (!frameEl) return;
+  const idx = Number(frameEl.dataset.index);
+  const f = frames[idx];
+  if (!f) return;
+
+  ev.preventDefault();
+  ev.stopPropagation();
+  handle.classList.add('is-dragging');
+  handle.setPointerCapture?.(ev.pointerId);
+
+  const edge = handle.dataset.cropDrag; // 'top' | 'bottom'
+  const cropView = frameEl.querySelector('.strip-frame__crop-view');
+  const startY = ev.clientY;
+  const startCrop = effectiveCrop(f);
+  const prevSnapshot = frames.map((x) => ({ ...x }));
+  const naturalImg = cropView.querySelector('img');
+  const fullHeightPx = Math.max(80, (naturalImg?.getBoundingClientRect().height || cropView.getBoundingClientRect().height / Math.max(0.05, 1 - startCrop.cropTop - startCrop.cropBottom)));
+
+  let currentTop = startCrop.cropTop;
+  let currentBottom = startCrop.cropBottom;
+
+  const onMove = (moveEv) => {
+    const deltaPct = Math.round(((moveEv.clientY - startY) / fullHeightPx) * 100);
+    if (edge === 'top') {
+      currentTop = Math.max(0, Math.min(90, Math.round(startCrop.cropTop * 100) + deltaPct)) / 100;
+      if (currentTop + currentBottom > 0.95) {
+        currentTop = Math.max(0, Math.round((0.95 - currentBottom) * 100) / 100);
+      }
+    } else {
+      currentBottom = Math.max(0, Math.min(90, Math.round(startCrop.cropBottom * 100) - deltaPct)) / 100;
+      if (currentTop + currentBottom > 0.95) {
+        currentBottom = Math.max(0, Math.round((0.95 - currentTop) * 100) / 100);
+      }
+    }
+    applyCropGeometry(cropView, f, currentTop, currentBottom);
+    const topVal = frameEl.querySelector('[data-crop-val="top"]');
+    const botVal = frameEl.querySelector('[data-crop-val="bottom"]');
+    if (topVal) topVal.textContent = `${Math.round(currentTop * 100)}%`;
+    if (botVal) botVal.textContent = `${Math.round(currentBottom * 100)}%`;
+  };
+
+  const onUp = async () => {
+    handle.classList.remove('is-dragging');
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onUp);
+    window.removeEventListener('pointercancel', onUp);
+    if (currentTop !== startCrop.cropTop || currentBottom !== startCrop.cropBottom) {
+      pushUndo('crop', prevSnapshot);
+      frames = frames.map((x, j) =>
+        j === idx ? { ...x, cropTop: currentTop, cropBottom: currentBottom, cropPreset: 'custom' } : x
+      );
+      await saveFrames(frames);
+      scheduleExport();
+    }
+  };
+
+  window.addEventListener('pointermove', onMove);
+  window.addEventListener('pointerup', onUp);
+  window.addEventListener('pointercancel', onUp);
 });
 
 // Per-frame crop stepper buttons
@@ -830,60 +1370,138 @@ function computeFrameHash(url) {
   });
 }
 
+function syncAutoModeUI() {
+  const mode = els.autoMode?.value || 'caption';
+  if (els.intervalField) {
+    els.intervalField.hidden = mode !== 'interval';
+  }
+}
+
+if (els.autoMode) {
+  els.autoMode.addEventListener('change', () => {
+    syncAutoModeUI();
+    if (autoRunning) {
+      stopAuto();
+    }
+  });
+  syncAutoModeUI();
+}
+
+function checkVideoSwitch(response, frameId) {
+  const newVid = response?.videoId;
+  if (!newVid || !activeStackMeta?.videoId) return;
+  if (newVid === activeStackMeta.videoId) return;
+  if (frames.length <= 1) return;
+  if (dismissedVideoSwitchFor === newVid) return;
+  pendingSwitchFrameId = frameId;
+  if (els.videoSwitchText) {
+    const title = response.videoTitle || 'Another YouTube video';
+    els.videoSwitchText.textContent = `New video detected: ${title}`;
+  }
+  if (els.videoSwitchBanner) els.videoSwitchBanner.hidden = false;
+}
+
+async function appendFrameToActiveStack(response, preset) {
+  if (!activeStackId) {
+    activeStackId = await getActiveStackId();
+  }
+  const { frame, blob, count, stack } = await appendCapturedFrame(activeStackId, response, preset, 'sidepanel');
+  activeStackMeta = stack;
+  const objUrl = URL.createObjectURL(blob);
+  if (frame.blobId) frameUrlMap.set(frame.blobId, objUrl);
+  const hydrated = { ...frame, url: objUrl };
+  frames = [...frames, hydrated];
+  syncActiveStackTrigger();
+  checkVideoSwitch(response, frame.id);
+  if (count >= SOFT_FRAME_WARN) {
+    setStatus(`Large stack (${count}+ frames) — consider starting a new stack for faster export`, 'warn');
+  }
+  return hydrated;
+}
+
+async function handleIncomingAutoFrame(response, { isCaptionWatch = false } = {}) {
+  if (autoVideoId && response.videoId && response.videoId !== autoVideoId) {
+    stopAuto();
+    setStatus('Auto stopped — video changed.', 'warn');
+    return;
+  }
+  autoVideoId ||= response.videoId;
+
+  let hash = null;
+  if (autoDedupEnabled) {
+    hash = await computeFrameHash(response.url);
+    const candidate = {
+      captionText: response.captionText || '',
+      hash,
+    };
+    if (isDuplicateAutoCapture(lastAutoCapture, candidate)) {
+      autoStats.skipped += 1;
+      setStatus(
+        isCaptionWatch
+          ? `Auto · ${autoStats.kept} kept · ${autoStats.skipped} dup skipped`
+          : 'Skipped duplicate.',
+        'ok'
+      );
+      return;
+    }
+    lastAutoCapture = candidate;
+  }
+
+  // First-frame Scene rule in caption watch mode when stack is empty
+  const defaultType = isCaptionWatch && frames.length === 0
+    ? 'keyframe'
+    : ($('#defaultCaptureType')?.value || 'subtitle');
+  const defaultCrop = getDefaultCrop(defaultType);
+  await appendFrameToActiveStack(response, {
+    type: defaultType,
+    cropTop: defaultCrop.top,
+    cropBottom: defaultCrop.bottom,
+    hash,
+  });
+  autoStats.kept += 1;
+  renderStrip();
+  scheduleExport();
+  if (frames.length < SOFT_FRAME_WARN) {
+    setStatus(
+      isCaptionWatch
+        ? `Auto · ${autoStats.kept} kept · ${autoStats.skipped} dup skipped`
+        : `Captured #${frames.length}`,
+      'ok'
+    );
+  }
+  if (exportMode === 'linestack') {
+    requestAnimationFrame(() => {
+      const lastFrame = els.outputStrip.querySelector('.strip-frame:last-child');
+      lastFrame?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    });
+  }
+}
+
 async function captureAndStore({ auto = false } = {}) {
   els.captureBtn.disabled = true;
   try {
-    setStatus('Capturing…');
+    if (!auto) setStatus('Capturing…');
     const response = await captureFrame();
     if (auto) {
-      if (autoVideoId && response.videoId && response.videoId !== autoVideoId) {
-        stopAuto();
-        setStatus('Auto stopped — video changed.', 'warn');
-        return;
-      }
-      autoVideoId ||= response.videoId;
+      await handleIncomingAutoFrame(response, { isCaptionWatch: false });
+      return;
     }
-    // Auto dedup: skip frames that repeat the last kept one — same subtitle
-    // text on near-identical pixels, or (with no captions) identical pixels.
-    if (auto && autoDedupEnabled) {
-      const candidate = {
-        captionText: response.captionText || '',
-        hash: await computeFrameHash(response.url),
-      };
-      if (isDuplicateAutoCapture(lastAutoCapture, candidate)) {
-        setStatus('Skipped duplicate.', 'ok');
-        return;
-      }
-      lastAutoCapture = candidate;
-    }
-    // Bake the preset type + crop in before the frame is first persisted, so
-    // it never exists (or renders) as a full-height scene that then shrinks
-    // to a subtitle band. That intermediate state toggled the scrollbar and
-    // shifted the strip for a frame on every capture.
     const defaultType = $('#defaultCaptureType')?.value || 'subtitle';
     const defaultCrop = getDefaultCrop(defaultType);
-    frames = await appendCapture(response, {
+    await appendFrameToActiveStack(response, {
       type: defaultType,
       cropTop: defaultCrop.top,
       cropBottom: defaultCrop.bottom,
     });
     renderStrip();
     scheduleExport();
-    setStatus(`Captured #${frames.length}`, 'ok');
-    // Auto-scroll window to bottom during auto-capture
-    if (auto && exportMode === 'linestack') {
-      requestAnimationFrame(() => {
-        const lastFrame = els.outputStrip.querySelector('.strip-frame:last-child');
-        if (lastFrame) {
-          lastFrame.scrollIntoView({ behavior: 'smooth', block: 'end' });
-        }
-      });
+    if (frames.length < SOFT_FRAME_WARN) {
+      setStatus(`Captured #${frames.length}`, 'ok');
     }
   } catch (err) {
     console.error(err);
     setStatus(err.message || String(err), 'warn');
   } finally {
-    // Don't re-enable capture if auto is still running
     els.captureBtn.disabled = autoRunning;
   }
 }
@@ -902,22 +1520,67 @@ function stopAuto() {
   autoTimer = null;
   autoVideoId = null;
   lastAutoCapture = null;
+  if (autoWatchTabId !== null) {
+    stopCaptionWatch(autoWatchTabId);
+    autoWatchTabId = null;
+  }
   els.autoBtn.innerHTML = `${ICON('play')}<span class="btxt">Auto</span>`;
   els.autoBtn.classList.add('secondary');
   els.autoBtn.classList.remove('auto-btn--active');
   els.captureBtn.disabled = false;
 }
 
-function startAuto() {
+async function startAuto() {
   autoRunning = true;
   autoVideoId = null;
   lastAutoCapture = null;
+  autoStats = { kept: 0, skipped: 0 };
   els.autoBtn.innerHTML = `${ICON('stop')}<span class="btxt">Stop</span>`;
   els.autoBtn.classList.remove('secondary');
   els.autoBtn.classList.add('auto-btn--active');
   els.captureBtn.disabled = true;
+
+  const mode = els.autoMode?.value || 'caption';
+  if (mode === 'caption') {
+    try {
+      const res = await startCaptionWatch({ debounceMs: 350, maxWaitMs: 1500 });
+      if (!autoRunning) {
+        stopCaptionWatch(res.tabId);
+        return;
+      }
+      autoWatchTabId = res.tabId || null;
+      if (res.captionsEnabled === false) {
+        setStatus('Waiting for captions — turn on CC in YouTube', 'warn');
+      } else {
+        setStatus('Auto · Watching captions…', 'ok');
+      }
+    } catch (err) {
+      stopAuto();
+      setStatus(err.message || String(err), 'warn');
+    }
+    return;
+  }
   autoTick();
 }
+
+chrome.runtime.onMessage.addListener((message) => {
+  if (!autoRunning) return;
+  if (message?.action === 'caption-frame-captured' && message.frame) {
+    handleIncomingAutoFrame(message.frame, { isCaptionWatch: true }).catch((err) => {
+      console.error(err);
+      setStatus(err.message || String(err), 'warn');
+    });
+  } else if (message?.action === 'caption-watch-state' && message.active === false) {
+    stopAuto();
+    if (message.reason === 'navigated') {
+      setStatus('Auto stopped — video changed.', 'warn');
+    }
+  }
+});
+
+window.addEventListener('beforeunload', () => {
+  if (autoRunning) stopAuto();
+});
 
 els.captureBtn.addEventListener('click', captureAndStore);
 els.autoBtn.addEventListener('click', () => (autoRunning ? stopAuto() : startAuto()));
@@ -934,8 +1597,13 @@ async function uploadFiles(files) {
   els.uploadBtn.disabled = true;
   try {
     setStatus(`Adding ${imgs.length} image${imgs.length > 1 ? 's' : ''}…`);
-    for (const f of imgs) frames = await appendUpload(f);
-    await saveFrames(frames);
+    for (const f of imgs) {
+      const { url, width, height } = await readImageFile(f);
+      await appendFrameToActiveStack(
+        { url, blob: f, width, height, hasCaption: false, captionText: '' },
+        { type: 'keyframe', cropTop: 0, cropBottom: 0 }
+      );
+    }
     renderStrip();
     scheduleExport();
     setStatus(`Added ${imgs.length} image${imgs.length > 1 ? 's' : ''} (${frames.length}).`, 'ok');
@@ -995,10 +1663,132 @@ let exportTimer = null;
 function scheduleExport() {
   previewToken += 1;
   clearTimeout(exportTimer);
-  exportTimer = setTimeout(runExport, 300);
+  const delay = exportMode === 'linestack' && previewView === 'final'
+    ? (frames.length > 40 ? 350 : 150)
+    : 300;
+  exportTimer = setTimeout(runExport, delay);
 }
 
-function collageCfg() {
+function hasExportableFrames() {
+  return frames.some((f) => f.kind !== 'divider');
+}
+
+function lineStackInputs() {
+  return frames.map((f) =>
+    f.kind === 'divider'
+      ? {
+          isDivider: true,
+          kind: 'divider',
+          dividerStyle: f.dividerStyle || 'hairline',
+          dividerLabel: f.dividerLabel || '',
+          dividerHeight: f.dividerHeight || 36,
+        }
+      : {
+          source: f.url,
+          isKeyframe: f.type === 'keyframe',
+          cropTop: f.cropTop,
+          cropBottom: f.cropBottom,
+          captionText: f.captionText,
+          hasBakedCaption: f.hasBakedCaption,
+          captionScale: f.captionScale,
+        }
+  );
+}
+
+function collageInputs() {
+  return frames
+    .filter((f) => f.kind !== 'divider')
+    .map((f) => ({
+      source: f.url,
+      view: f.view,
+      block: f.block,
+      captionText: f.captionText,
+      hasBakedCaption: f.hasBakedCaption,
+      captionScale: f.captionScale,
+    }));
+}
+
+function revokeFinalPageUrls() {
+  for (const url of finalPageUrls) URL.revokeObjectURL(url);
+  finalPageUrls = [];
+}
+
+function formatByteSize(bytes) {
+  if (!Number.isFinite(bytes)) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function exportMimeType() {
+  return els.exportFormat?.value || 'image/jpeg';
+}
+
+function exportExt(mime) {
+  if (mime === 'image/png') return 'png';
+  if (mime === 'image/webp') return 'webp';
+  return 'jpg';
+}
+
+function exportFilename(mode, width, mime, pageIndex = 0, totalPages = 1) {
+  const rawTitle = frames.find((f) => f.videoTitle)?.videoTitle || '';
+  const slug = rawTitle
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  const base = slug || 'youtube';
+  const pageSuffix = totalPages > 1 ? `-p${String(pageIndex + 1).padStart(2, '0')}` : '';
+  return `${base}-${mode}-${width}px${pageSuffix}.${exportExt(mime)}`;
+}
+
+function applyStripStyleTokens(inner) {
+  if (!inner) return;
+  const preset = STYLE_PRESETS[styleState.preset] || STYLE_PRESETS.seamless;
+  const isStyled = styleState.preset !== 'seamless' || styleState.margin > 0 || styleState.frameGap > 0 || styleState.borderRadius > 0;
+  inner.dataset.styled = isStyled ? 'true' : 'false';
+  inner.style.setProperty('--preview-bg', isStyled ? preset.backgroundColor : 'transparent');
+  inner.style.setProperty('--preview-pad', `${Math.round(styleState.margin * 0.4)}px`);
+  inner.style.setProperty('--preview-gap', `${Math.round(styleState.frameGap * 0.5)}px`);
+  inner.style.setProperty('--preview-radius', `${Math.round(styleState.borderRadius * 0.5)}px`);
+}
+
+function buildStyleCfg() {
+  const preset = STYLE_PRESETS[styleState.preset] || STYLE_PRESETS.seamless;
+  const autoTitle = frames.find((f) => f.videoTitle)?.videoTitle || '';
+  const channel = frames.find((f) => f.channelName)?.channelName || '';
+  const tsRange = styleState.showTimestamps ? formatTimestampRange(frames) : '';
+  const subtitleParts = [channel, tsRange].filter(Boolean);
+  return {
+    preset: styleState.preset,
+    backgroundColor: preset.backgroundColor,
+    inkColor: preset.inkColor,
+    mutedColor: preset.mutedColor,
+    fontFamily: preset.fontFamily,
+    frameBorderColor: preset.frameBorderColor,
+    margin: styleState.margin,
+    frameGap: styleState.frameGap,
+    borderRadius: styleState.borderRadius,
+    watermarkPosition: styleState.watermarkPosition,
+    watermarkOpacity: styleState.watermarkOpacity,
+    header: styleState.headerEnabled
+      ? {
+          enabled: true,
+          title: styleState.headerTitle.trim() || autoTitle,
+          subtitle: subtitleParts.join(' · '),
+        }
+      : null,
+    footer: styleState.footerEnabled
+      ? {
+          enabled: true,
+          text: tsRange || autoTitle,
+        }
+      : null,
+  };
+}
+
+function collageCfg(overrides = {}) {
+  const style = buildStyleCfg();
   return {
     layout: $('#collageLayout').value,
     columns: Number($('#collageColumns').value) || 2,
@@ -1007,16 +1797,31 @@ function collageCfg() {
     gap: Number($('#collageGap').value) || 0,
     backgroundColor: $('#collageBg').value,
     cornerRadius: Number($('#collageRadius').value) || 0,
+    margin: style.margin,
+    header: style.header,
+    footer: style.footer,
+    inkColor: style.inkColor,
+    mutedColor: style.mutedColor,
+    fontFamily: style.fontFamily,
+    watermarkText: $('#stackWatermark').value.trim(),
+    watermarkPosition: style.watermarkPosition,
+    watermarkOpacity: style.watermarkOpacity,
+    format: exportMimeType(),
     returnLayout: true,
+    ...overrides,
   };
 }
 
-function stackCfg() {
+function stackCfg(overrides = {}) {
+  const style = buildStyleCfg();
   return {
     outputWidth: Number($('#stackWidth').value),
     bottomKeepRatio: 0.2, // default fallback; per-frame cropTop/cropBottom overrides
     watermarkText: $('#stackWatermark').value.trim(),
-    jpgQuality: 1.0, // always max quality
+    jpgQuality: 0.92,
+    format: exportMimeType(),
+    ...style,
+    ...overrides,
   };
 }
 
@@ -1028,34 +1833,51 @@ function setExportAvailable(available) {
 }
 
 async function runExport() {
-  if (!frames.length) {
+  if (!hasExportableFrames()) {
     setExportAvailable(false);
+    revokeFinalPageUrls();
+    syncViewVisibility();
     return;
   }
-  
+
   const token = previewToken;
+  const gen = ++renderGeneration;
   try {
     if (exportMode === 'linestack') {
-      // For LineStack, the strip IS the preview — no canvas render needed until download
       setExportAvailable(true);
-      els.previewLabel.textContent = `${frames.length} frames`;
+      if (previewView !== 'final') {
+        const frameCount = frames.filter((f) => f.kind !== 'divider').length;
+        els.previewLabel.textContent = `${frameCount} frame${frameCount === 1 ? '' : 's'}`;
+        return;
+      }
+      els.previewLabel.textContent = 'Rendering…';
+      const cfg = stackCfg();
+      const blobs = await renderLineStack(lineStackInputs(), cfg);
+      if (token !== previewToken || gen !== renderGeneration) return;
+      lastStackBlobs = blobs;
+      revokeFinalPageUrls();
+      finalPageUrls = blobs.map((b) => URL.createObjectURL(b));
+      if (activePreviewPage >= finalPageUrls.length) activePreviewPage = 0;
+      showPreviewPage(activePreviewPage);
+      syncViewVisibility();
+
+      const activeBlob = blobs[activePreviewPage];
+      if (activeBlob && finalPageUrls[activePreviewPage]) {
+        const img = document.getElementById('previewImg');
+        if (img) {
+          img.onload = () => {
+            if (gen !== renderGeneration) return;
+            const totalKb = formatByteSize(blobs.reduce((s, b) => s + b.size, 0));
+            els.previewLabel.textContent = `${img.naturalWidth} × ${img.naturalHeight} px · ${blobs.length} page${blobs.length > 1 ? 's' : ''} · ${totalKb}`;
+          };
+        }
+      }
     } else {
-      // For Collage, render to canvas
-      const result = await renderCollage(
-        frames.map((f) => ({
-          source: f.url,
-          view: f.view,
-          block: f.block,
-          captionText: f.captionText,
-          hasBakedCaption: f.hasBakedCaption,
-          captionScale: f.captionScale,
-        })),
-        collageCfg()
-      );
-      if (token !== previewToken || !result) return;
+      const result = await renderCollage(collageInputs(), collageCfg());
+      if (token !== previewToken || gen !== renderGeneration || !result) return;
       lastCollageBlob = result.blob;
       lastCollageLayout = { layout: result.layout, width: result.width, height: result.height };
-      
+
       const img = document.getElementById('previewImg');
       if (img) {
         const nextUrl = URL.createObjectURL(result.blob);
@@ -1066,10 +1888,10 @@ async function runExport() {
       }
       buildBlockOverlay();
       setExportAvailable(true);
-      els.previewLabel.textContent = 'live';
+      els.previewLabel.textContent = `${result.width} × ${Math.round(result.height)} px · ${formatByteSize(result.blob.size)}`;
     }
   } catch (err) {
-    if (token !== previewToken) return;
+    if (token !== previewToken || gen !== renderGeneration) return;
     console.error(err);
     setStatus(`Export failed: ${err.message || err}`, 'warn');
   }
@@ -1556,26 +2378,19 @@ const collageControls = ['#collageLayout', '#collageColumns', '#collageAspect', 
 // Downloads
 // ---------------------------------------------------------------------------
 els.downloadExportBtn.addEventListener('click', async () => {
+  if (!hasExportableFrames()) {
+    setStatus('Add at least one frame before exporting.', 'warn');
+    return;
+  }
+  const mime = exportMimeType();
   if (exportMode === 'linestack') {
-    // Render LineStack on demand
     setStatus('Rendering LineStack…');
     try {
-      const blobs = await renderLineStack(
-        frames.map((f) => ({
-          source: f.url,
-          isKeyframe: f.type === 'keyframe',
-          cropTop: f.cropTop,
-          cropBottom: f.cropBottom,
-          captionText: f.captionText,
-          hasBakedCaption: f.hasBakedCaption,
-          captionScale: f.captionScale,
-        })),
-        stackCfg()
-      );
+      const cfg = stackCfg({ format: mime });
+      const blobs = await renderLineStack(lineStackInputs(), cfg);
       lastStackBlobs = blobs;
       blobs.forEach((blob, i) => {
-        const suffix = blobs.length > 1 ? `-${String(i + 1).padStart(2, '0')}` : '';
-        downloadBlob(blob, `youtube-linestack${suffix}.jpg`);
+        downloadBlob(blob, exportFilename('linestack', cfg.outputWidth, mime, i, blobs.length));
       });
       setStatus(`Downloaded ${blobs.length} page${blobs.length > 1 ? 's' : ''}`, 'ok');
     } catch (err) {
@@ -1583,62 +2398,92 @@ els.downloadExportBtn.addEventListener('click', async () => {
       setStatus(`Export failed: ${err.message || err}`, 'warn');
     }
   } else {
-    downloadBlob(lastCollageBlob, 'youtube-collage.jpg');
+    try {
+      const cfg = collageCfg({ format: mime, returnLayout: false });
+      const blob = mime === 'image/jpeg' && lastCollageBlob
+        ? lastCollageBlob
+        : await renderCollage(collageInputs(), cfg);
+      downloadBlob(blob, exportFilename('collage', cfg.outputWidth, mime));
+      setStatus('Downloaded collage!', 'ok');
+    } catch (err) {
+      console.error(err);
+      setStatus(`Export failed: ${err.message || err}`, 'warn');
+    }
   }
 });
 
 // ---------------------------------------------------------------------------
 // Share helpers — get the rendered blob for copy/share actions
 // ---------------------------------------------------------------------------
-async function getExportBlob() {
+async function getExportBlob(overrides = {}) {
+  if (!hasExportableFrames()) return { blob: null, totalPages: 0, filename: '', mime: 'image/png' };
+  const mime = overrides.format || exportMimeType();
   if (exportMode === 'linestack') {
     setStatus('Rendering…');
-    const blobs = await renderLineStack(
-      frames.map((f) => ({
-        source: f.url,
-        isKeyframe: f.type === 'keyframe',
-        cropTop: f.cropTop,
-        cropBottom: f.cropBottom,
-        captionText: f.captionText,
-        hasBakedCaption: f.hasBakedCaption,
-        captionScale: f.captionScale,
-      })),
-      stackCfg()
-    );
-    lastStackBlobs = blobs;
-    return { blob: blobs[0], filename: 'youtube-linestack.jpg' };
+    const cfg = stackCfg({ ...overrides, format: mime });
+    const blobs = await renderLineStack(lineStackInputs(), cfg);
+    if (!overrides.format) lastStackBlobs = blobs;
+    const pageIdx = previewView === 'final' && activePreviewPage < blobs.length ? activePreviewPage : 0;
+    return {
+      blob: blobs[pageIdx],
+      totalPages: blobs.length,
+      filename: exportFilename('linestack', cfg.outputWidth, mime, pageIdx, blobs.length),
+      mime,
+    };
   }
-  return { blob: lastCollageBlob, filename: 'youtube-collage.jpg' };
+  const cfg = collageCfg({ ...overrides, format: mime, returnLayout: false });
+  const blob = !overrides.format && mime === 'image/jpeg' && lastCollageBlob
+    ? lastCollageBlob
+    : await renderCollage(collageInputs(), cfg);
+  return {
+    blob,
+    totalPages: 1,
+    filename: exportFilename('collage', cfg.outputWidth, mime),
+    mime,
+  };
 }
 
-// Copy image to clipboard (must be PNG — JPEG not supported by Clipboard API)
-if (els.copyBtn) {
-  els.copyBtn.addEventListener('click', async () => {
-    try {
-      const { blob } = await getExportBlob();
-      if (!blob) { setStatus('Nothing to copy yet.', 'warn'); return; }
-      // Convert JPEG blob to PNG via canvas
-      const img = new Image();
-      const url = URL.createObjectURL(blob);
-      await new Promise((resolve, reject) => {
-        img.onload = resolve;
-        img.onerror = reject;
-        img.src = url;
-      });
-      const canvas = document.createElement('canvas');
-      canvas.width = img.naturalWidth;
-      canvas.height = img.naturalHeight;
-      const ctx = canvas.getContext('2d');
-      ctx.drawImage(img, 0, 0);
-      URL.revokeObjectURL(url);
-      const pngBlob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
-      await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
-      setStatus('Copied to clipboard!', 'ok');
-    } catch (err) {
-      console.error(err);
+let copyResetTimer = null;
+async function copyExportToClipboard() {
+  if (!frames.length) {
+    setStatus('Nothing to copy yet.', 'warn');
+    return;
+  }
+  if (els.copyBtn) els.copyBtn.dataset.state = 'working';
+  try {
+    // Always encode PNG directly for Clipboard API (JPEG/WebP rejected by Chromium)
+    const { blob, totalPages } = await getExportBlob({ format: 'image/png' });
+    if (!blob) {
+      setStatus('Nothing to copy yet.', 'warn');
+      if (els.copyBtn) els.copyBtn.dataset.state = 'error';
+      return;
+    }
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+    if (els.copyBtn) {
+      els.copyBtn.dataset.state = 'copied';
+      clearTimeout(copyResetTimer);
+      copyResetTimer = setTimeout(() => {
+        if (els.copyBtn) els.copyBtn.dataset.state = 'idle';
+      }, 1500);
+    }
+    setStatus(
+      totalPages > 1 ? `Copied page 1 of ${totalPages} (use Download for all pages)` : 'Copied to clipboard!',
+      'ok'
+    );
+  } catch (err) {
+    console.error(err);
+    if (els.copyBtn) els.copyBtn.dataset.state = 'error';
+    const msg = String(err?.name || err?.message || err);
+    if (msg.includes('NotAllowedError') || msg.toLowerCase().includes('focus')) {
+      setStatus('Focus panel to copy, or use Download', 'warn');
+    } else {
       setStatus(`Copy failed: ${err.message || err}`, 'warn');
     }
-  });
+  }
+}
+
+if (els.copyBtn) {
+  els.copyBtn.addEventListener('click', copyExportToClipboard);
 }
 
 // Share to X (Twitter)
@@ -1696,17 +2541,220 @@ if (els.shareFbBtn) {
 }
 
 els.clearBtn.addEventListener('click', async () => {
-  if (!confirm('Clear all frames? This cannot be undone.')) return;
+  if (!frames.length) return;
   stopAuto();
-  await clearFrames();
+  pushUndo('clear', frames);
+  await saveFrames([]);
   clearBitmapCache();
   frames = [];
   selectedId = null;
+  activeFrameId = null;
+  selectedIds.clear();
+  revokeUnusedBlobUrls([]);
+  syncActiveStackTrigger();
   renderStrip();
   syncBlockEditor();
   scheduleExport();
   setStatus('Cleared all frames.');
 });
+
+if (els.undoToastBtn) {
+  els.undoToastBtn.addEventListener('click', () => {
+    performUndo();
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Keyboard shortcuts (Task 1.3)
+// ---------------------------------------------------------------------------
+function isTypingTarget(el) {
+  if (!el) return false;
+  const tag = el.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
+}
+
+document.addEventListener('keydown', async (ev) => {
+  if (stripDragState) return;
+  const mod = ev.ctrlKey || ev.metaKey;
+
+  if (mod && ev.shiftKey && ev.key.toLowerCase() === 'c' && !isTypingTarget(ev.target)) {
+    ev.preventDefault();
+    copyExportToClipboard();
+    return;
+  }
+
+  if (mod && !isTypingTarget(ev.target)) {
+    if (ev.key.toLowerCase() === 'a' && exportMode === 'linestack' && frames.length) {
+      ev.preventDefault();
+      frames.forEach((f) => selectedIds.add(f.id));
+      renderStrip();
+      return;
+    }
+    if (ev.key.toLowerCase() === 'z' && !ev.shiftKey) {
+      ev.preventDefault();
+      await performUndo();
+      return;
+    }
+    if ((ev.key.toLowerCase() === 'z' && ev.shiftKey) || ev.key.toLowerCase() === 'y') {
+      ev.preventDefault();
+      await performRedo();
+      return;
+    }
+  }
+
+  if (isTypingTarget(ev.target)) return;
+  if (exportMode !== 'linestack' || !frames.length) return;
+
+  const idx = activeFrameId ? frames.findIndex((f) => f.id === activeFrameId) : -1;
+
+  if (ev.key === 'ArrowUp' || ev.key === 'ArrowDown') {
+    ev.preventDefault();
+    const dir = ev.key === 'ArrowUp' ? -1 : 1;
+    if (ev.shiftKey && idx >= 0) {
+      const targetIdx = idx + dir;
+      if (targetIdx >= 0 && targetIdx < frames.length) {
+        await updateFrames(move(frames, idx, targetIdx), 'reorder');
+      }
+      return;
+    }
+    const nextIdx = idx < 0
+      ? (dir > 0 ? 0 : frames.length - 1)
+      : Math.max(0, Math.min(frames.length - 1, idx + dir));
+    const nextId = frames[nextIdx]?.id || null;
+    setActiveFrame(nextId);
+    const el = els.outputStrip.querySelector(`.strip-frame[data-id="${nextId}"]`);
+    el?.scrollIntoView({ block: 'nearest' });
+    return;
+  }
+
+  if (ev.key === 'Escape') {
+    if (selectedIds.size) {
+      selectedIds.clear();
+      renderStrip();
+    }
+    setActiveFrame(null);
+    return;
+  }
+
+  if ((ev.key === 'Backspace' || ev.key === 'Delete') && selectedIds.size > 0) {
+    ev.preventDefault();
+    const count = selectedIds.size;
+    const next = frames.filter((x) => !selectedIds.has(x.id));
+    selectedIds.clear();
+    await updateFrames(next, `delete ${count}`);
+    return;
+  }
+
+  if (idx < 0) return;
+  const f = frames[idx];
+
+  if (ev.key.toLowerCase() === 't' || ev.key === ' ') {
+    ev.preventDefault();
+    const newType = f.type === 'keyframe' ? 'subtitle' : 'keyframe';
+    const defaults = getDefaultCrop(newType);
+    const next = frames.map((x, j) =>
+      j === idx ? { ...x, type: newType, cropTop: defaults.top, cropBottom: defaults.bottom, cropPreset: 'default' } : x
+    );
+    await updateFrames(next, 'type');
+  } else if (ev.key === '[' || ev.key === ']') {
+    ev.preventDefault();
+    const delta = ev.key === '[' ? -0.02 : 0.02;
+    const cur = effectiveCrop(f);
+    const cropTop = Math.max(0, Math.min(0.9, Math.round((cur.cropTop + delta) * 100) / 100));
+    const cropBottom = cur.cropBottom + cropTop > 0.95 ? Math.max(0, 0.95 - cropTop) : cur.cropBottom;
+    const next = frames.map((x, j) =>
+      j === idx ? { ...x, cropTop, cropBottom, cropPreset: 'custom' } : x
+    );
+    await updateFrames(next, 'crop');
+  } else if (ev.key === 'Backspace' || ev.key === 'Delete') {
+    ev.preventDefault();
+    const next = frames.filter((_, j) => j !== idx);
+    activeFrameId = next[Math.min(idx, next.length - 1)]?.id || null;
+    await updateFrames(next, 'delete');
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Style drawer (Task 3.1)
+// ---------------------------------------------------------------------------
+function syncStyleDrawerInputs() {
+  if (els.styleMargin) els.styleMargin.value = String(styleState.margin);
+  if (els.styleGap) els.styleGap.value = String(styleState.frameGap);
+  if (els.styleRadius) els.styleRadius.value = String(styleState.borderRadius);
+  if (els.styleWatermarkPos) els.styleWatermarkPos.value = styleState.watermarkPosition;
+  if (els.styleWatermarkOpacity) els.styleWatermarkOpacity.value = String(styleState.watermarkOpacity);
+  if (els.styleHeaderEnabled) els.styleHeaderEnabled.checked = Boolean(styleState.headerEnabled);
+  if (els.styleHeaderTitle) els.styleHeaderTitle.value = styleState.headerTitle || '';
+  if (els.styleTimestamps) els.styleTimestamps.checked = Boolean(styleState.showTimestamps);
+  if (els.styleFooterEnabled) els.styleFooterEnabled.checked = Boolean(styleState.footerEnabled);
+  if (els.presetChips) {
+    for (const chip of els.presetChips.querySelectorAll('[data-preset]')) {
+      chip.classList.toggle('active', chip.dataset.preset === styleState.preset);
+    }
+  }
+}
+
+async function persistStyleState() {
+  applyStripStyleTokens(document.getElementById('stripInner'));
+  scheduleExport();
+  try {
+    await saveSettings({ ...(await loadSettings()), style: styleState });
+  } catch {}
+}
+
+if (els.styleToggleBtn && els.styleDrawer) {
+  els.styleToggleBtn.addEventListener('click', () => {
+    const open = els.styleDrawer.hidden;
+    els.styleDrawer.hidden = !open;
+    els.styleToggleBtn.setAttribute('aria-expanded', String(open));
+  });
+}
+
+if (els.presetChips) {
+  els.presetChips.addEventListener('click', (ev) => {
+    const chip = ev.target.closest('[data-preset]');
+    if (!chip) return;
+    const key = chip.dataset.preset;
+    const p = STYLE_PRESETS[key];
+    if (!p) return;
+    styleState = {
+      ...styleState,
+      preset: key,
+      margin: p.margin,
+      frameGap: p.frameGap,
+      borderRadius: p.borderRadius,
+    };
+    syncStyleDrawerInputs();
+    persistStyleState();
+  });
+}
+
+for (const [el, key, parse] of [
+  [els.styleMargin, 'margin', (v) => Math.max(0, Math.min(64, Number(v) || 0))],
+  [els.styleGap, 'frameGap', (v) => Math.max(0, Math.min(24, Number(v) || 0))],
+  [els.styleRadius, 'borderRadius', (v) => Math.max(0, Math.min(20, Number(v) || 0))],
+  [els.styleWatermarkPos, 'watermarkPosition', (v) => v],
+  [els.styleWatermarkOpacity, 'watermarkOpacity', (v) => Math.max(0.2, Math.min(1, Number(v) || 0.8))],
+  [els.styleHeaderTitle, 'headerTitle', (v) => v],
+]) {
+  if (!el) continue;
+  el.addEventListener('input', () => {
+    styleState = { ...styleState, [key]: parse(el.value) };
+    persistStyleState();
+  });
+}
+
+for (const [el, key] of [
+  [els.styleHeaderEnabled, 'headerEnabled'],
+  [els.styleTimestamps, 'showTimestamps'],
+  [els.styleFooterEnabled, 'footerEnabled'],
+]) {
+  if (!el) continue;
+  el.addEventListener('change', () => {
+    styleState = { ...styleState, [key]: el.checked };
+    persistStyleState();
+  });
+}
 
 // ---------------------------------------------------------------------------
 // Preview zoom controls
@@ -1751,21 +2799,245 @@ if (els.dedupToggle) {
         autoDedupEnabled = settings.skipDuplicates;
         els.dedupToggle.checked = settings.skipDuplicates;
       }
+      if (settings.style && typeof settings.style === 'object') {
+        styleState = { ...styleState, ...settings.style };
+        syncStyleDrawerInputs();
+        applyStripStyleTokens(document.getElementById('stripInner'));
+      }
     })
     .catch(() => {});
 }
 
-loadFrames().then((loaded) => {
-  frames = loaded;
-  renderStrip();
-  scheduleExport();
-});
+// ---------------------------------------------------------------------------
+// Saved Stacks Library Drawer & Smart Video-Switch (Task 3.3)
+// ---------------------------------------------------------------------------
+function formatRelativeTime(ts) {
+  if (!ts) return '';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return 'just now';
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+  return `${Math.floor(diffSec / 86400)}d ago`;
+}
 
-onFramesChanged((next) => {
-  if (frameSavesPending) return;
-  frames = next;
+async function switchToStack(stackId) {
+  const loaded = await getStack(stackId);
+  if (!loaded) return;
+  activeStackId = loaded.stack.id;
+  activeStackMeta = loaded.stack;
+  await setActiveStackId(activeStackId);
+
+  selectedId = null;
+  activeFrameId = null;
+  selectedIds.clear();
+  undoStack.length = 0;
+  redoStack.length = 0;
+  dismissedVideoSwitchFor = null;
+  if (els.videoSwitchBanner) els.videoSwitchBanner.hidden = true;
+
+  frames = await hydrateFrames(loaded.frames);
+  revokeUnusedBlobUrls(frames);
+  syncActiveStackTrigger();
+  if (loaded.stack.style) {
+    styleState = { ...styleState, ...loaded.stack.style };
+    syncStyleDrawerInputs();
+  }
+  renderStrip();
+  syncBlockEditor();
+  scheduleExport();
+}
+
+const drawerThumbUrls = new Map();
+function revokeDrawerThumbs() {
+  for (const url of drawerThumbUrls.values()) URL.revokeObjectURL(url);
+  drawerThumbUrls.clear();
+}
+
+async function renderStacksList() {
+  if (!els.stacksList) return;
+  const query = (els.stacksSearch?.value || '').trim().toLowerCase();
+  const all = await listStacks();
+  const filtered = query
+    ? all.filter((s) =>
+        (s.title || '').toLowerCase().includes(query) ||
+        (s.channelName || '').toLowerCase().includes(query)
+      )
+    : all;
+
+  revokeDrawerThumbs();
+  els.stacksList.textContent = '';
+
+  if (!filtered.length) {
+    const empty = document.createElement('p');
+    empty.className = 'empty-state__hint';
+    empty.textContent = query ? `No stacks matching "${query}"` : 'No saved stacks yet.';
+    els.stacksList.appendChild(empty);
+  } else {
+    for (const s of filtered) {
+      const card = document.createElement('div');
+      card.className = `stack-card${s.id === activeStackId ? ' is-active' : ''}`;
+      card.dataset.stackId = s.id;
+
+      const img = document.createElement('img');
+      img.className = 'stack-card__thumb';
+      img.alt = '';
+      if (s.coverBlobId) {
+        getFrameBlob(s.coverBlobId).then((blob) => {
+          if (!blob || !card.isConnected) return;
+          const url = URL.createObjectURL(blob);
+          drawerThumbUrls.set(s.id, url);
+          img.src = url;
+        }).catch(() => {});
+      }
+
+      const meta = document.createElement('div');
+      meta.className = 'stack-card__meta';
+      const title = document.createElement('div');
+      title.className = 'stack-card__title';
+      title.textContent = s.title || 'Untitled Stack';
+      const sub = document.createElement('div');
+      sub.className = 'stack-card__sub';
+      sub.textContent = `${s.frameCount} frame${s.frameCount === 1 ? '' : 's'} · ${s.mode || 'linestack'} · ${formatRelativeTime(s.updatedAt)}`;
+      meta.append(title, sub);
+
+      const actions = document.createElement('div');
+      actions.className = 'stack-card__actions';
+      actions.innerHTML = `
+        <button type="button" class="batch-btn" data-stack-op="duplicate" title="Duplicate">Dup</button>
+        <button type="button" class="batch-btn batch-btn--danger" data-stack-op="delete" title="Delete">Del</button>
+      `;
+
+      card.append(img, meta, actions);
+      els.stacksList.appendChild(card);
+    }
+  }
+
+  if (els.storageEstimate && navigator.storage?.estimate) {
+    try {
+      const est = await navigator.storage.estimate();
+      if (typeof est.usage === 'number') {
+        const mb = (est.usage / (1024 * 1024)).toFixed(1);
+        els.storageEstimate.textContent = `${mb} MB stored locally`;
+      }
+    } catch {}
+  }
+}
+
+function openStacksDrawer(open) {
+  if (!els.stacksDrawer) return;
+  els.stacksDrawer.hidden = !open;
+  if (open) renderStacksList();
+  else revokeDrawerThumbs();
+}
+
+if (els.stacksTriggerBtn) els.stacksTriggerBtn.addEventListener('click', () => openStacksDrawer(true));
+if (els.closeStacksBtn) els.closeStacksBtn.addEventListener('click', () => openStacksDrawer(false));
+if (els.stacksSearch) els.stacksSearch.addEventListener('input', () => renderStacksList());
+
+if (els.newStackBtn) {
+  els.newStackBtn.addEventListener('click', async () => {
+    const created = await createStack({ title: 'Untitled Stack', style: styleState });
+    await switchToStack(created.id);
+    openStacksDrawer(false);
+    setStatus('Started new stack.', 'ok');
+  });
+}
+
+if (els.stacksList) {
+  els.stacksList.addEventListener('click', async (ev) => {
+    const card = ev.target.closest('.stack-card');
+    if (!card) return;
+    const id = card.dataset.stackId;
+    const opBtn = ev.target.closest('[data-stack-op]');
+    if (!opBtn) {
+      await switchToStack(id);
+      openStacksDrawer(false);
+      return;
+    }
+    const op = opBtn.dataset.stackOp;
+    if (op === 'duplicate') {
+      await duplicateStack(id);
+      await renderStacksList();
+      setStatus('Duplicated stack.', 'ok');
+    } else if (op === 'delete') {
+      const all = await listStacks();
+      const target = all.find((s) => s.id === id);
+      if (target && target.frameCount > 10 && !confirm(`Delete "${target.title}" (${target.frameCount} frames)?`)) {
+        return;
+      }
+      await deleteStack(id);
+      if (id === activeStackId) {
+        const remaining = await listStacks();
+        if (remaining.length > 0) {
+          await switchToStack(remaining[0].id);
+        } else {
+          const fresh = await createStack({ title: 'Untitled Stack', style: styleState });
+          await switchToStack(fresh.id);
+        }
+      }
+      await renderStacksList();
+      setStatus('Deleted stack.');
+    }
+  });
+}
+
+if (els.videoSwitchKeepBtn) {
+  els.videoSwitchKeepBtn.addEventListener('click', () => {
+    const pending = frames.find((f) => f.id === pendingSwitchFrameId);
+    dismissedVideoSwitchFor = pending?.videoId || activeStackMeta?.videoId || '__dismissed__';
+    pendingSwitchFrameId = null;
+    if (els.videoSwitchBanner) els.videoSwitchBanner.hidden = true;
+  });
+}
+
+if (els.videoSwitchNewBtn) {
+  els.videoSwitchNewBtn.addEventListener('click', async () => {
+    const moving = frames.find((f) => f.id === pendingSwitchFrameId);
+    if (els.videoSwitchBanner) els.videoSwitchBanner.hidden = true;
+    pendingSwitchFrameId = null;
+    if (!moving) return;
+
+    const remaining = frames.filter((f) => f.id !== moving.id);
+    await saveFrames(remaining);
+    const newStack = await createStack({
+      title: moving.videoTitle || 'New Video Stack',
+      videoId: moving.videoId || null,
+      channelName: moving.channelName || '',
+      style: styleState,
+    });
+    await saveStackFrames(newStack.id, [{ ...moving, stackId: newStack.id }], 'sidepanel');
+    await switchToStack(newStack.id);
+    setStatus(`Moved shot to "${newStack.title}".`, 'ok');
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Boot
+// ---------------------------------------------------------------------------
+initStore()
+  .then(({ activeStackId: id }) => switchToStack(id))
+  .catch((err) => {
+    console.error('Store init failed:', err);
+    setStatus(err?.message || 'Storage init failed', 'warn');
+  });
+
+subscribeStoreChanges(async (rev) => {
+  if (!rev || rev.source === 'sidepanel' || frameSavesPending) return;
+  if (rev.stackId !== activeStackId) return;
+  const loaded = await getStack(activeStackId);
+  if (!loaded) return;
+  activeStackMeta = loaded.stack;
+  frames = await hydrateFrames(loaded.frames);
+  revokeUnusedBlobUrls(frames);
+  syncActiveStackTrigger();
   if (selectedId && !frames.some((f) => f.id === selectedId)) selectedId = null;
   renderStrip();
   syncBlockEditor();
   scheduleExport();
+});
+
+window.addEventListener('unload', () => {
+  revokeUnusedBlobUrls([]);
+  revokeFinalPageUrls();
+  revokeDrawerThumbs();
 });

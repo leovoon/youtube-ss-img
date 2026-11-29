@@ -1,34 +1,42 @@
 import { defineBackground } from '#imports';
+import {
+  initStore,
+  getActiveStackId,
+  appendCapturedFrame,
+  deleteFrames,
+} from '../store.js';
 
-const FRAMES_STORAGE_KEY = 'youtube-frame-grab.frames';
-const MAX_FRAMES = 200;
-
-function uid() {
-  return crypto.randomUUID ? crypto.randomUUID() : `f-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+async function saveBackgroundCapture(response) {
+  try {
+    await initStore();
+    const stackId = await getActiveStackId();
+    const { frame, count } = await appendCapturedFrame(
+      stackId,
+      response,
+      { type: response.hasCaption ? 'subtitle' : 'keyframe' },
+      'background'
+    );
+    return {
+      ok: true,
+      frameId: frame.id,
+      stackId,
+      count,
+      captionText: response.captionText || '',
+    };
+  } catch (err) {
+    return { ok: false, error: err?.message || String(err) };
+  }
 }
 
-function appendFrame(response) {
-  chrome.storage.local.get(FRAMES_STORAGE_KEY, (result) => {
-    if (chrome.runtime.lastError) {
-      console.error(chrome.runtime.lastError.message);
-      return;
-    }
-    const frames = result?.[FRAMES_STORAGE_KEY] || [];
-    if (frames.length >= MAX_FRAMES) return;
-    frames.push({
-      id: uid(),
-      url: response.url,
-      width: response.width,
-      height: response.height,
-      time: response.time ?? null,
-      captionText: response.captionText || '',
-      type: response.hasCaption ? 'subtitle' : 'keyframe',
-      capturedAt: Date.now(),
-    });
-    chrome.storage.local.set({ [FRAMES_STORAGE_KEY]: frames }, () => {
-      if (chrome.runtime.lastError) console.error(chrome.runtime.lastError.message);
-    });
-  });
+async function undoBackgroundFrame(frameId) {
+  try {
+    await initStore();
+    const stackId = await getActiveStackId();
+    const { count } = await deleteFrames(stackId, frameId, 'background');
+    return { ok: true, count };
+  } catch (err) {
+    return { ok: false, error: err?.message || String(err) };
+  }
 }
 
 export default defineBackground(() => {
@@ -36,6 +44,17 @@ export default defineBackground(() => {
   if (chrome.sidePanel?.setPanelBehavior) {
     chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
   }
+
+  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (message?.action === 'player-capture' && message.frame) {
+      saveBackgroundCapture(message.frame).then(sendResponse);
+      return true;
+    }
+    if (message?.action === 'undo-frame' && message.frameId) {
+      undoBackgroundFrame(message.frameId).then(sendResponse);
+      return true;
+    }
+  });
 
   chrome.commands.onCommand.addListener((command) => {
     if (command !== 'grab-frame') return;
@@ -47,8 +66,24 @@ export default defineBackground(() => {
           console.error(chrome.runtime.lastError.message);
           return;
         }
-        if (response?.ok) appendFrame(response);
-        else console.error(response?.error || 'Could not capture frame.');
+        if (response?.ok) {
+          saveBackgroundCapture(response).then((saved) => {
+            chrome.tabs.sendMessage(tab.id, {
+              action: 'show-capture-toast',
+              frameId: saved?.frameId || null,
+              count: saved?.count || 0,
+              captionText: saved?.captionText || '',
+              error: saved?.ok ? undefined : (saved?.error || 'Could not save frame.'),
+            }, () => { void chrome.runtime.lastError; });
+          });
+        } else {
+          const err = response?.error || 'Could not capture frame.';
+          console.error(err);
+          chrome.tabs.sendMessage(tab.id, {
+            action: 'show-capture-toast',
+            error: err,
+          }, () => { void chrome.runtime.lastError; });
+        }
       });
     });
   });

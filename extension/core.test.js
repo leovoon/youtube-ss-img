@@ -183,3 +183,12 @@ test('isDuplicateAutoCapture skips repeated subtitles and static frames only', (
     false
   );
 });
+
+test('classifyCaptionTransition distinguishes unchanged, appeared, changed, disappeared', async () => {
+  const { classifyCaptionTransition } = await import('./content-core.js');
+  assert.equal(classifyCaptionTransition('', '   '), 'unchanged');
+  assert.equal(classifyCaptionTransition('Hello   world', 'Hello\nworld'), 'unchanged');
+  assert.equal(classifyCaptionTransition('', 'First line'), 'appeared');
+  assert.equal(classifyCaptionTransition('First line', 'Second line'), 'changed');
+  assert.equal(classifyCaptionTransition('Second line', ''), 'disappeared');
+});

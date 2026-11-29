@@ -11,8 +11,17 @@
 
     <!-- ========== CAPTURE BAR ========== -->
     <header class="capture-bar">
+      <button id="stacksTriggerBtn" type="button" class="stacks-trigger" title="Saved Stacks &amp; History">
+        <span id="activeStackTitle" class="stacks-trigger__title">Untitled Stack</span>
+        <span id="activeStackCount" class="stacks-trigger__count">0</span>
+        <span aria-hidden="true">▾</span>
+      </button>
       <button id="captureBtn" class="capture-btn" data-icon="capture">Capture</button>
       <button id="autoBtn" class="secondary auto-btn" data-icon="play">Auto</button>
+      <select id="autoMode" class="auto-mode" aria-label="Auto capture trigger" title="Auto capture mode">
+        <option value="caption" selected>On caption</option>
+        <option value="interval">Every Xs</option>
+      </select>
       <button id="uploadBtn" class="secondary" data-icon="image-add" title="Add image — or paste / drop">Add</button>
       <input type="file" id="uploadInput" accept="image/png,image/jpeg,image/webp" hidden>
       <div class="capture-bar__spacer"></div>
@@ -20,21 +29,13 @@
         <input type="checkbox" id="dedupToggle" checked>
         <span>Skip dup</span>
       </label>
-      <div class="capture-bar__field">
+      <div class="capture-bar__field" id="intervalField" hidden>
         <label for="interval">Every</label>
         <input id="interval" type="number" min="0.5" max="60" step="0.5" value="1" class="interval-input" aria-label="Capture interval in seconds">
         <span aria-hidden="true">s</span>
       </div>
       <span id="status" class="status">Ready.</span>
-      <a href="https://buymeacoffee.com/leovoon" target="_blank" rel="noopener" class="bmc-link" title="Buy me a coffee" aria-label="Buy me a coffee">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M18 8h1a4 4 0 010 8h-1"/>
-          <path d="M2 8h16v9a4 4 0 01-4 4H6a4 4 0 01-4-4V8z"/>
-          <line x1="6" y1="1" x2="6" y2="4"/>
-          <line x1="10" y1="1" x2="10" y2="4"/>
-          <line x1="14" y1="1" x2="14" y2="4"/>
-        </svg>
-      </a>
+      <button id="undoToastBtn" class="undo-pill" hidden title="Undo (Ctrl/Cmd+Z)">Undo</button>
     </header>
 
     <!-- ========== MODE SWITCH + EXPORT SETTINGS ========== -->
@@ -102,12 +103,54 @@
           <input id="collageBg" type="color" value="#111111" class="color-sm">
         </div>
       </div>
+      <button type="button" id="styleToggleBtn" class="ghost style-toggle-btn" aria-expanded="false" aria-controls="styleDrawer" title="Cinema-journal style &amp; header">Style ▾</button>
     </div>
+
+    <!-- ========== STYLE DRAWER (Task 3.1) ========== -->
+    <section id="styleDrawer" class="style-drawer" hidden>
+      <div class="style-drawer__row">
+        <span class="style-drawer__label">Preset</span>
+        <div class="preset-chips" id="presetChips">
+          <button type="button" class="preset-chip active" data-preset="seamless">Seamless</button>
+          <button type="button" class="preset-chip" data-preset="darkroom">Darkroom</button>
+          <button type="button" class="preset-chip" data-preset="paper">Warm Paper</button>
+          <button type="button" class="preset-chip" data-preset="filmstrip">Film Strip</button>
+        </div>
+      </div>
+      <div class="style-drawer__row">
+        <label class="sd-field">Margin <input id="styleMargin" type="number" min="0" max="64" step="2" value="0" class="num-sm"></label>
+        <label class="sd-field">Gap <input id="styleGap" type="number" min="0" max="24" step="1" value="0" class="num-sm"></label>
+        <label class="sd-field">Radius <input id="styleRadius" type="number" min="0" max="20" step="1" value="0" class="num-sm"></label>
+        <label class="sd-field">WM Pos
+          <select id="styleWatermarkPos">
+            <option value="bottom-right" selected>Bottom-R</option>
+            <option value="bottom-left">Bottom-L</option>
+            <option value="footer-inline">Footer</option>
+          </select>
+        </label>
+        <label class="sd-field">WM α <input id="styleWatermarkOpacity" type="number" min="0.2" max="1" step="0.1" value="0.8" class="num-sm"></label>
+      </div>
+      <div class="style-drawer__row">
+        <label class="sd-check"><input type="checkbox" id="styleHeaderEnabled"> Header</label>
+        <input id="styleHeaderTitle" type="text" class="sd-title-input" placeholder="Auto from video title…">
+        <label class="sd-check"><input type="checkbox" id="styleTimestamps" checked> Timestamps</label>
+        <label class="sd-check"><input type="checkbox" id="styleFooterEnabled"> Footer</label>
+      </div>
+    </section>
 
     <!-- ========== OUTPUT (the editing surface) ========== -->
     <section class="output-section">
       <div class="output-head">
         <small id="previewLabel">live</small>
+        <div class="view-switch" id="viewSwitch" role="tablist" aria-label="Preview mode">
+          <button type="button" class="view-switch__btn active" data-view="edit" role="tab" aria-selected="true">Edit</button>
+          <button type="button" class="view-switch__btn" data-view="final" role="tab" aria-selected="false">Final</button>
+        </div>
+        <div class="page-nav" id="pageNav" hidden>
+          <button type="button" class="iconbtn" id="pagePrevBtn" title="Previous page">‹</button>
+          <small id="pageIndicator">1 / 1</small>
+          <button type="button" class="iconbtn" id="pageNextBtn" title="Next page">›</button>
+        </div>
         <div class="zoombar" role="group" aria-label="Zoom">
           <button class="iconbtn" id="zoomOutBtn" title="Zoom out">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="8" y1="11" x2="14" y2="11"/></svg>
@@ -117,6 +160,28 @@
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/></svg>
           </button>
         </div>
+      </div>
+
+      <!-- Video-switch prompt (Task 3.3) -->
+      <div id="videoSwitchBanner" class="video-switch-banner" hidden>
+        <span id="videoSwitchText" class="video-switch-banner__text"></span>
+        <div class="video-switch-banner__actions">
+          <button type="button" id="videoSwitchKeepBtn" class="batch-btn">Keep here</button>
+          <button type="button" id="videoSwitchNewBtn" class="batch-btn batch-btn--accent">Move to new stack</button>
+        </div>
+      </div>
+
+      <!-- Batch selection toolbar (Task 2.2) -->
+      <div id="batchBar" class="batch-bar" hidden>
+        <span id="batchCount" class="batch-bar__count">0 selected</span>
+        <button type="button" class="batch-btn" data-batch="scene">Set Scene</button>
+        <button type="button" class="batch-btn" data-batch="subtitle">Set Sub</button>
+        <button type="button" class="batch-btn" data-batch="reset-crop">Reset Crop</button>
+        <button type="button" class="batch-btn" data-batch="move-up" title="Move selected up">↑</button>
+        <button type="button" class="batch-btn" data-batch="move-down" title="Move selected down">↓</button>
+        <button type="button" class="batch-btn" data-batch="add-divider">+ Divider</button>
+        <button type="button" class="batch-btn batch-btn--danger" data-batch="delete">Delete</button>
+        <button type="button" class="batch-btn batch-btn--done" data-batch="done">Done</button>
       </div>
 
       <!-- LineStack: DOM-based editable strip -->
@@ -137,9 +202,14 @@
     <!-- ========== EXPORT FOOTER (fixed) ========== -->
     <div class="footer-dock">
       <footer class="export-footer">
+        <select id="exportFormat" class="export-format" aria-label="Export format" title="Export format">
+          <option value="image/jpeg" selected>JPG</option>
+          <option value="image/png">PNG</option>
+          <option value="image/webp">WebP</option>
+        </select>
         <button id="downloadExportBtn" data-icon="download" class="export-btn wide" disabled>Download LineStack</button>
         <div class="export-actions">
-          <button id="copyBtn" class="icon-action-btn" title="Copy image to clipboard" disabled>
+          <button id="copyBtn" class="icon-action-btn" title="Copy image to clipboard (Ctrl/Cmd+Shift+C)" disabled>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>
           </button>
           <button id="shareXBtn" class="icon-action-btn" title="Share to X" disabled>
@@ -148,6 +218,15 @@
           <button id="shareFbBtn" class="icon-action-btn" title="Share to Facebook" disabled>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z"/></svg>
           </button>
+          <a href="https://buymeacoffee.com/leovoon" target="_blank" rel="noopener" class="bmc-link" title="Buy me a coffee" aria-label="Buy me a coffee">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M18 8h1a4 4 0 010 8h-1"/>
+              <path d="M2 8h16v9a4 4 0 01-4 4H6a4 4 0 01-4-4V8z"/>
+              <line x1="6" y1="1" x2="6" y2="4"/>
+              <line x1="10" y1="1" x2="10" y2="4"/>
+              <line x1="14" y1="1" x2="14" y2="4"/>
+            </svg>
+          </a>
           <button id="clearBtn" data-icon="trash" class="ghost danger clear-btn">Clear all</button>
         </div>
       </footer>
@@ -226,6 +305,24 @@
         <button class="danger" id="frameDelete">Delete</button>
       </div>
     </div>
+    </div>
+  </aside>
+
+  <!-- Saved Stacks drawer (Task 3.3) -->
+  <aside id="stacksDrawer" class="stacks-drawer" hidden aria-label="Saved Stacks">
+    <div class="stacks-drawer__head">
+      <strong>Saved Stacks</strong>
+      <div class="stacks-drawer__head-actions">
+        <button type="button" id="newStackBtn" class="batch-btn batch-btn--accent">+ New Stack</button>
+        <button type="button" id="closeStacksBtn" class="ghost" title="Close">✕</button>
+      </div>
+    </div>
+    <div class="stacks-drawer__search">
+      <input type="search" id="stacksSearch" placeholder="Search stacks by title or channel…" aria-label="Search saved stacks">
+    </div>
+    <div id="stacksList" class="stacks-list"></div>
+    <div class="stacks-drawer__foot">
+      <small id="storageEstimate">Local IndexedDB storage</small>
     </div>
   </aside>
 

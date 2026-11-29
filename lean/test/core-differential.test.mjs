@@ -142,6 +142,7 @@ const SPACES = ['\t', '\n', '\v', '\f', '\r', ' ', '\u00a0', '\u1680', '\u2000',
 const NOT_SPACES = ['a', 'b', 'Z', '0', '1', '.', 'é', '中', '\u200b', '\u0085', '\u180e', '😀'];
 const text = (maxLength = 12) => Array.from({ length: int(0, maxLength) }, () => (random() < 0.4 ? pick(SPACES) : pick(NOT_SPACES))).join('');
 check('normalizeCaptionText', () => [pick([() => text(), () => text(3), () => null, () => undefined, () => true, () => false]) ()]);
+check('normalizeCaptionText', () => [pick([() => text(), () => text(3), () => null, () => undefined, () => true, () => false]) ()], assert.deepStrictEqual, contentCore, 'Lean vs content-script JS mirror');
 
 check('dHashFromGray', () => {
   const width = pick([undefined, 9, int(0, 5)]);

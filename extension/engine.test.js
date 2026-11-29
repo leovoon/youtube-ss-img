@@ -181,3 +181,14 @@ test('collageLayout cells stay inside the canvas and never overlap (random layou
     }
   }
 });
+
+test('STYLE_PRESETS and formatTimestampRange', async () => {
+  const { STYLE_PRESETS, formatTimestampRange } = await import('./engine.js');
+  assert.equal(STYLE_PRESETS.seamless.margin, 0);
+  assert.equal(STYLE_PRESETS.seamless.backgroundColor, '#FFFFFF');
+  assert.ok(STYLE_PRESETS.darkroom && STYLE_PRESETS.paper && STYLE_PRESETS.filmstrip);
+  assert.equal(formatTimestampRange([{ time: null }, { time: undefined }]), '');
+  assert.equal(formatTimestampRange([{ time: 74 }]), '01:14');
+  assert.equal(formatTimestampRange([{ time: 74 }, { time: 108 }]), '01:14 – 01:48');
+  assert.equal(formatTimestampRange([{ time: 3661 }, { time: 3725 }]), '1:01:01 – 1:02:05');
+});

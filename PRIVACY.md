@@ -10,7 +10,7 @@ The extension does not collect, sell, share, or transmit personal data to any se
 
 ## Local data stored
 
-The extension stores captured frame images locally using `chrome.storage.local` so frames remain available after the side panel closes.
+The extension stores captured frame images and saved stacks locally in your browser using IndexedDB (`linestack-studio-db`) and `chrome.storage.local` (for preferences and active-stack state) so your stacks remain available after the side panel closes.
 
 Stored data may include:
 
